@@ -24,6 +24,7 @@
 #     make mobi       # только fb2tomobi_cli
 #     make frommobi   # только mobitofb2_cli
 #     make frommd     # только markdowntofb2_cli
+#     make mdhtml     # только markdowntohtml_cli
 #     make clean      # удалить артефакты сборки
 #
 # На Windows используется fpc.exe, на Unix — fpc.
@@ -51,10 +52,11 @@ FROMHTML_BIN = htmltofb2_cli
 MOBI_BIN = fb2tomobi_cli
 FROMMOBI_BIN = mobitofb2_cli
 FROMMD_BIN = markdowntofb2_cli
+MDHTML_BIN = markdowntohtml_cli
 
-.PHONY: all parser markdown writer html index splitmerge normalize txt epub fromepub fb3 fromfb3 docx fromdocx odt fromodt fromhtml mobi frommobi frommd clean
+.PHONY: all parser markdown writer html index splitmerge normalize txt epub fromepub fb3 fromfb3 docx fromdocx odt fromodt fromhtml mobi frommobi frommd mdhtml clean
 
-all: parser markdown writer html index splitmerge normalize txt epub fromepub fb3 fromfb3 docx fromdocx odt fromodt fromhtml mobi frommobi frommd
+all: parser markdown writer html index splitmerge normalize txt epub fromepub fb3 fromfb3 docx fromdocx odt fromodt fromhtml mobi frommobi frommd mdhtml
 
 parser: $(PARSER_BIN)
 
@@ -95,6 +97,8 @@ mobi: $(MOBI_BIN)
 frommobi: $(FROMMOBI_BIN)
 
 frommd: $(FROMMD_BIN)
+
+mdhtml: $(MDHTML_BIN)
 
 $(PARSER_BIN): fb2_structures.pas fb2_parser.pas fb2parser_cli.pas
 	$(FPC) $(FPCFLAGS) fb2parser_cli.pas
@@ -178,6 +182,11 @@ $(FROMMD_BIN): fb2_structures.pas fb2_errors.pas fb2_files.pas \
 		markdowntofb2_cli.pas
 	$(FPC) $(FPCFLAGS) markdowntofb2_cli.pas
 
+$(MDHTML_BIN): fb2_structures.pas fb2_errors.pas fb2_writer.pas \
+		fb2_genres.pas markdown_to_fb2.pas markdown_to_html.pas \
+		markdowntohtml_cli.pas
+	$(FPC) $(FPCFLAGS) markdowntohtml_cli.pas
+
 clean:
 	-rm -f *.o *.ppu *.a
 	-rm -f $(PARSER_BIN) $(PARSER_BIN).exe
@@ -200,3 +209,4 @@ clean:
 	-rm -f $(MOBI_BIN) $(MOBI_BIN).exe
 	-rm -f $(FROMMOBI_BIN) $(FROMMOBI_BIN).exe
 	-rm -f $(FROMMD_BIN) $(FROMMD_BIN).exe
+	-rm -f $(MDHTML_BIN) $(MDHTML_BIN).exe

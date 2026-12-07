@@ -32,15 +32,20 @@ uses
   Classes, SysUtils, ComCtrls, ShellCtrls, LazFileUtils;
 
 const
+  { Маска Markdown-файлов: ровно то, что читалка открывает как Markdown
+    (расширения .md и .markdown). }
+  MarkdownFileMask = '*.md;*.markdown';
+
   { Маска по умолчанию: всё, что открывает читалка TFb2Viewer (та же, что у
     TFb2FileTreeView) — FB2, архивы .fb2.zip, EPUB, Markdown и DOCX. }
-  DefaultBookFileMask = '*.fb2;*.fb2.zip;*.epub;*.md;*.markdown;*.docx';
+  DefaultBookFileMask = '*.fb2;*.fb2.zip;*.epub;' + MarkdownFileMask + ';*.docx';
 
   { Только FB2 (файлы и «однокнижные» архивы). }
   DefaultFb2FileMask = '*.fb2;*.fb2.zip';
 
 type
-  { Список файлов каталога с фильтром по маске (по умолчанию — только FB2). }
+  { Список файлов каталога с фильтром по маске (по умолчанию — всё, что
+    открывает читалка TFb2Viewer). }
   TFb2FileListView = class(TShellListView)
   private
     function GetPath: string;

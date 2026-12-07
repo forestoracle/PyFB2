@@ -38,6 +38,7 @@ from typing import Dict, List, Optional, Tuple, Union
 
 from .fb2_errors import Fb2ConversionError
 from .fb2_structures import (
+    STYLE_PRE,
     Annotation,
     Author,
     Binary,
@@ -105,6 +106,117 @@ def _load_genres() -> Dict[str, str]:
         except (OSError, ValueError, KeyError):
             _GENRES_CACHE = {}
     return _GENRES_CACHE
+
+
+#: Человеческое название Obsidian-callout'а и группа оформления.
+#: Синонимы сведены к одной группе, чтобы в HTML у них был один цвет:
+#: note/info/abstract/summary/todo      -> note     (синий)
+#: tip/hint/important                   -> tip      (бирюзовый)
+#: warning/caution/attention            -> warning  (жёлтый)
+#: error/danger/failure/fail/bug        -> error    (красный)
+#: question/help/faq                    -> question (оранжевый)
+#: success/check/done                   -> success  (зелёный)
+#: example                              -> example  (сиреневый)
+#: quote/cite                           -> quote    (серый)
+_CALLOUT_TYPES: Dict[str, Tuple[str, str]] = {
+    "info": ("Информация", "note"),
+    "abstract": ("Кратко", "note"),
+    "summary": ("Итог", "note"),
+    "todo": ("Сделать", "note"),
+    "tip": ("Совет", "tip"),
+    "hint": ("Подсказка", "tip"),
+    "important": ("Важно", "tip"),
+    "warning": ("Предупреждение", "warning"),
+    "caution": ("Осторожно", "warning"),
+    "attention": ("Внимание", "warning"),
+    "error": ("Ошибка", "error"),
+    "bug": ("Ошибка", "error"),
+    "danger": ("Опасно", "error"),
+    "failure": ("Провал", "error"),
+    "fail": ("Провал", "error"),
+    "question": ("Вопрос", "question"),
+    "help": ("Справка", "question"),
+    "faq": ("Вопросы и ответы", "question"),
+    "success": ("Успех", "success"),
+    "check": ("Готово", "success"),
+    "done": ("Выполнено", "success"),
+    "example": ("Пример", "example"),
+    "quote": ("Цитата", "quote"),
+    "cite": ("Цитата", "quote"),
+}
+
+
+def _callout_type_info(kind: str) -> Tuple[str, str]:
+    """Название callout'а и группа оформления по типу маркера."""
+    key = kind.lower()
+    if key == "" or key == "note":
+        return "Примечание", "note"
+    if key in _CALLOUT_TYPES:
+        return _CALLOUT_TYPES[key]
+    return kind[:1].upper() + kind[1:], "note"
+
+
+def _parse_callout_marker(text: str) -> Optional[Tuple[str, str]]:
+    """Разобрать маркер Obsidian ``[!TYPE] Заголовок`` -> (тип, заголовок)."""
+    s = text.strip()
+    if len(s) < 4 or s[0] != "[" or s[1] != "!":
+        return None
+    end = 2
+    while end < len(s) and s[end] not in "] \t":
+        end += 1
+    if end == 2 or end >= len(s) or s[end] != "]":
+        return None
+    return s[2:end], s[end + 1:].strip()
+
+
+def _fence_start(line: str) -> Optional[Tuple[str, int, int]]:
+    """Начало блока кода: ``` или ~~~ (3+), вернуть (символ, длина, отступ)."""
+    indent = 0
+    while indent < len(line) and line[indent] == " ":
+        indent += 1
+    if indent >= len(line) or line[indent] not in "`~":
+        return None
+    char = line[indent]
+    i = indent
+    while i < len(line) and line[i] == char:
+        i += 1
+    length = i - indent
+    if length < 3:
+        return None
+    return char, length, indent
+
+
+def _fence_end(line: str, char: str, length: int) -> bool:
+    """Закрывающий забор: те же символы (не меньше) и только пробелы после."""
+    s = line.strip()
+    count = 0
+    i = 0
+    while i < len(s) and s[i] == char:
+        count += 1
+        i += 1
+    return count >= length and s[i:].strip() == ""
+
+
+def _collect_code_lines(
+    lines: List[str], start: int, char: str, length: int, indent: int
+) -> Tuple[List[str], int]:
+    """Строки блока кода от ``start + 1`` до закрывающего забора (или конца).
+
+    Отступ забора снимается с каждой строки (как в GFM).
+    """
+    result: List[str] = []
+    j = start + 1
+    while j < len(lines):
+        line = lines[j]
+        if _fence_end(line, char, length):
+            j += 1
+            break
+        k = 0
+        while k < indent and k < len(line) and line[k] == " ":
+            k += 1
+        result.append(line[k:])
+        j += 1
+    return result, j
 
 
 class MarkdownToFb2Converter:
@@ -276,9 +388,36 @@ class MarkdownToFb2Converter:
                 i += 1
                 continue
 
+            # Блок кода в заборе ``` или ~~~ (GFM): строки сохраняются как есть
+            # и попадают в один абзац со стилем pre.
+            fence = _fence_start(line)
+            if fence is not None:
+                fence_char, fence_len, fence_indent = fence
+                code_lines, next_index = _collect_code_lines(
+                    lines, i, fence_char, fence_len, fence_indent
+                )
+                code_text = "\n".join(code_lines)
+                content = [StyleNode(tag=TEXT_NODE, text=code_text)] if code_text else []
+                stack[-1][1].content.append(Paragraph(content=content, style=STYLE_PRE))
+                i = next_index
+                continue
+
             # Цитата (blockquote).
             if stripped.startswith(">"):
                 block_lines = self._collect_quote(lines, i)
+                # Obsidian-callout: "> [!NOTE] Заголовок" + строки текста ->
+                # таблица 1x2 (заголовок + содержимое) со стилем типа.
+                marker = _parse_callout_marker(block_lines[0]) if block_lines else None
+                if marker is not None:
+                    kind, callout_title = marker
+                    body_text = " ".join(
+                        part.strip() for part in block_lines[1:] if part.strip()
+                    )
+                    stack[-1][1].content.append(
+                        self._make_callout_table(kind, callout_title, body_text)
+                    )
+                    i += len(block_lines)
+                    continue
                 inner = self._parse_blocks(block_lines)
                 if not root.sections and not annotation_items:
                     annotation_items.extend(inner)
@@ -473,6 +612,17 @@ class MarkdownToFb2Converter:
             if not stripped:
                 i += 1
                 continue
+            fence = _fence_start(lines[i])
+            if fence is not None:
+                fence_char, fence_len, fence_indent = fence
+                code_lines, next_index = _collect_code_lines(
+                    lines, i, fence_char, fence_len, fence_indent
+                )
+                code_text = "\n".join(code_lines)
+                content = [StyleNode(tag=TEXT_NODE, text=code_text)] if code_text else []
+                blocks.append(Paragraph(content=content, style=STYLE_PRE))
+                i = next_index
+                continue
             if stripped.startswith("|"):
                 table_lines = self._collect_table(lines, i)
                 table = self._parse_table(table_lines)
@@ -488,6 +638,40 @@ class MarkdownToFb2Converter:
             blocks.append(Paragraph(content=self._parse_inline(stripped)))
             i += 1
         return blocks
+
+    def _make_callout_table(self, kind: str, title: str, body: str) -> Table:
+        """Оформить Obsidian-callout как таблицу 1x2.
+
+        Первая строка — заголовок (th + strong, т.е. жирный), вторая —
+        содержимое (td). В ячейках FB2 допустима только inline-разметка,
+        поэтому строки текста заранее склеены через пробел. Тип выноски
+        сохраняется в style таблицы («callout callout-warning»), чтобы
+        HTML-конвертер покрасил заголовок по типу.
+        """
+        caption, group = _callout_type_info(kind)
+        if title:
+            caption = title
+
+        table = Table(style=f"callout callout-{group}")
+        table.rows.append(
+            TableRow(
+                cells=[
+                    TableCell(
+                        tag="th",
+                        children=[
+                            StyleNode(tag="strong", children=self._parse_inline(caption))
+                        ],
+                        is_header=True,
+                    )
+                ]
+            )
+        )
+        table.rows.append(
+            TableRow(
+                cells=[TableCell(tag="td", children=self._parse_inline(body))]
+            )
+        )
+        return table
 
     def _collect_table(self, lines: List[str], start: int) -> List[str]:
         """Собрать строки Markdown-таблицы."""

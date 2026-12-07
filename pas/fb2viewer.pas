@@ -32,6 +32,7 @@ unit fb2viewer;
   (epub_to_fb2 / markdown_to_fb2 / docx_to_fb2) и показывается обычным
   потоковым путём — с оглавлением, сносками и картинками из <binary>;
   временный каталог не создаётся, FileName остаётся путём к исходному файлу.
+  Markdown можно показать и без файла — LoadMarkdownText(строка).
 
   Навигация: GoToAnchor('sec-3') прокручивает к заголовку — прямая установка
   VScrollBarPosition по AnchorPosition (без перезагрузки документа); если якоря
@@ -171,6 +172,12 @@ type
     { Открыть Markdown (.md/.markdown): конвертируется в FB2 в памяти
       (markdown_to_fb2) и показывается потоковым путём. }
     procedure LoadFromMarkdown(const AFileName: TFileName);
+    { Открыть Markdown из строки (без файла): текст конвертируется в FB2 в
+      памяти и показывается потоковым путём. AFileName — необязательное
+      имя-источник для свойства FileName (сессия чтения, слежение дерева);
+      картинки при этом не подгружаются — у текста нет каталога. }
+    procedure LoadMarkdownText(const AMarkdown: UnicodeString;
+      const AFileName: TFileName = '');
     { Открыть DOCX: конвертируется в FB2 в памяти (docx_to_fb2) и показывается
       потоковым путём; FileName остаётся путём к .docx. }
     procedure LoadFromDocx(const AFileName: TFileName);
@@ -1356,6 +1363,33 @@ begin
   MdConv := TMarkdownToFb2Converter.Create(UnicodeString(AFileName));
   try
     MdConv.Convert;
+    Xml := MdConv.ToXml;
+  finally
+    MdConv.Free;
+  end;
+  LoadFb2Xml(AFileName, Xml);
+end;
+
+procedure TFb2Viewer.LoadMarkdownText(const AMarkdown: UnicodeString;
+  const AFileName: TFileName);
+var
+  MdConv: TMarkdownToFb2Converter;
+  Xml: UnicodeString;
+begin
+  if FLoading then
+    Exit;
+
+  { Источник — сама строка: TMarkdownToFb2Converter не ищет файл, поэтому
+    картинки ![](src) не регистрируются (для файла см. LoadFromMarkdown,
+    где каталог известен и изображения попадают в <binary>). Пустая строка
+    заменяется пробелом: так получается пустая книга «Untitled», а не
+    исключение «Не задан источник Markdown». }
+  MdConv := TMarkdownToFb2Converter.Create;
+  try
+    if AMarkdown = '' then
+      MdConv.Convert(' ')
+    else
+      MdConv.Convert(AMarkdown);
     Xml := MdConv.ToXml;
   finally
     MdConv.Free;

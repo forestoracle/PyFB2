@@ -5,8 +5,9 @@
 FreePascal, — внешних зависимостей нет.
 
 > **Статус: частичный порт.** Портированы базовые модули (структуры, парсер,
-> writer, markdown), конвертер HTML, а также библиотечные утилиты (иерархия
-> исключений, сканеры кодировок и авторов, перекодировка, переименование).
+> writer, markdown и Markdown → HTML), конвертер HTML, а также библиотечные
+> утилиты (иерархия исключений, сканеры кодировок и авторов, перекодировка,
+> переименование).
 > Валидатор, нормализатор, индекс и конвертеры Python-версии пока не
 > портированы — см. матрицу ниже.
 
@@ -65,6 +66,8 @@ FreePascal, — внешних зависимостей нет.
 | `mobitofb2_cli.pas`   | `main()` в `mobi_to_fb2` | готов | CLI: конвертация из `.mobi`         |
 | `markdown_to_fb2.pas` | `markdown_to_fb2.py`   | готов  | Markdown → FB2 (заголовки, метаданные, разметка, callout'ы Obsidian) |
 | `markdowntofb2_cli.pas` | `main()` в `markdown_to_fb2` | готов | CLI: конвертация из `.md`      |
+| `markdown_to_html.pas` | `markdown_to_html.py` | готов | Markdown → HTML (оглавление, выноски, блоки кода, картинки) |
+| `markdowntohtml_cli.pas` | `main()` в `markdown_to_html` | готов | CLI: конвертация из `.md` в `.html` |
 | `Makefile`, `build_pascal.bat` | —             | готов  | сборка                                       |
 
 ## Чего в порте пока нет
@@ -147,6 +150,11 @@ fb2html_cli test_book.fb2 book.html images
   сконвертирует книгу во временный каталог и откроет её в `THtmlViewer`
   (оглавление, сноски и картинки — как в HTML-выводе), а дерево построится само
   (клик по узлу — переход к главе).
+- Готовое окно-читалка (без сборки формы руками) — **`pas/demo/fb2viewer_app.lpi`**:
+  слева `TFb2FileTreeView`, в центре `TFb2Viewer` **или** `TFb2PdfView`, справа
+  `TFb2Outline` / `TFb2PdfOutline`, между областями — сплиттеры. Подробности,
+  сборка и требования (в т.ч. `pdfium.dll`) — в
+  [`demo/README.md`](demo/README.md) и `doc/fb2_viewer.md`.
 - `TFb2Viewer` поддерживает **CSS**: свойства `Css` (свой CSS-текст; пусто —
   встроенный `DEFAULT_CSS` из `fb2_html`) и `CssFile` (внешний `.css`, UTF-8/
   UTF-16 с BOM или без; приоритет над `Css`), методы `LoadCssFromString`,
@@ -170,7 +178,11 @@ fb2html_cli test_book.fb2 book.html images
   MIT — Bootstrap Icons) лежит в [`icons/`](icons/README.md) вместе с
   таблицей «команда → иконка» и скриптом перегенерации.
 - `fb2statusbar.pas` (`TFb2StatusBar`) — статус-бар: книга, текущая глава,
-  «N из M», полоса прогресса (загрузка книги, затем прогресс чтения).
+  «N / M», полоса прогресса (загрузка книги, затем прогресс чтения). Панель
+  прогресса по умолчанию скрыта (`ShowProgress = False`), включает её
+  приложение. Ширина панели счётчика считается по шрифту (`CounterWidth`) под
+  самый длинный счётчик книги (не меньше трёх разрядов, минимум 110 px), поэтому
+  «100 / 250» не обрезается, а при смене `Font`/DPI пересчитывается.
   Прогресс загрузки: `TFb2ToHtmlConverter.OnProgress` (0..100),
   `TFb2Viewer.OnLoadProgress` / `AddLoadProgressListener` (этапы
   `TFb2LoadStage`); подписчиков может быть несколько.
@@ -227,10 +239,12 @@ fb2html_cli test_book.fb2 book.html images
   `markdown_to_fb2` / `docx_to_fb2`) и показывается обычным потоковым путём
   (оглавление, сноски, картинки из `<binary>`); `FileName` остаётся путём к
   исходному файлу, поэтому работают сессия чтения, `Reload` и слежение дерева.
-  Методы `LoadFromEpub` / `LoadFromMarkdown` / `LoadFromDocx`, функции
+  Методы `LoadFromEpub` / `LoadFromMarkdown` / `LoadFromDocx`, просмотр Markdown
+  из строки — `LoadMarkdownText` (картинки у строки не подгружаются), функции
   `IsEpubFile`, `IsMarkdownFile`, `IsDocxFile`, `IsViewableBookFile`.
   Дерево и список по умолчанию показывают и эти форматы
-  (`DefaultBookFileMask`). Markdown-конвертер понимает и callout'ы (выноски)
+  (`DefaultBookFileMask`; маска Markdown — `MarkdownFileMask = '*.md;*.markdown'`).
+  Markdown-конвертер понимает и callout'ы (выноски)
   Obsidian (`> [!NOTE] Заголовок` + строки цитаты) — они отдаются таблицей 1×2
   (жирный заголовок + текст); поддерживаются все встроенные типы и синонимы
   (`note`/`info`/`abstract`/`summary`/`todo`, `tip`/`hint`/`important`,

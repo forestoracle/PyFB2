@@ -50,6 +50,11 @@ NS_FB = "http://www.gribuser.ru/xml/fictionbook/2.0"
 NS_XLINK = "http://www.w3.org/1999/xlink"
 NS_XML = "http://www.w3.org/XML/1998/namespace"
 
+#: Имя стиля абзаца для блока кода: <p style="pre">. Так размечают код
+#: конвертеры (Markdown — блоки в заборах ``` / ~~~), а fb2_to_html отдаёт
+#: такой абзац как HTML <pre> — движок сохраняет пробелы и переводы строк.
+STYLE_PRE = "pre"
+
 
 # ---------------------------------------------------------------------------
 # simpleType-перечисления
@@ -586,4 +591,6 @@ __all__ = [
     "NS_FB",
     "NS_XLINK",
     "NS_XML",
+    # Константы разметки
+    "STYLE_PRE",
 ]

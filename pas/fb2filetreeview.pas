@@ -72,9 +72,13 @@ const
   { Значение по умолчанию для TFb2FileTreeView.HideEmptyDirsScanLimit. }
   DefaultHideEmptyDirsScanLimit = 100000;
 
+  { Маска Markdown-файлов: ровно то, что читалка открывает как Markdown
+    (расширения .md и .markdown). }
+  MarkdownFileMask = '*.md;*.markdown';
+
   { Маска по умолчанию: всё, что умеет открывать читалка TFb2Viewer — обычные
     FB2, «однокнижные» архивы book.fb2.zip, EPUB, Markdown и DOCX. }
-  DefaultBookFileMask = '*.fb2;*.fb2.zip;*.epub;*.md;*.markdown;*.docx';
+  DefaultBookFileMask = '*.fb2;*.fb2.zip;*.epub;' + MarkdownFileMask + ';*.docx';
 
   { Только FB2 (файлы и «однокнижные» архивы) — для приложений, которым нужны
     исключительно книги FB2. }
@@ -84,7 +88,8 @@ const
   DefaultQuickSearchTimeout = 1000;
 
 type
-  { Дерево файловой системы с фильтром по маске (по умолчанию — только FB2). }
+  { Дерево файловой системы с фильтром по маске (по умолчанию — всё, что
+    открывает читалка TFb2Viewer). }
   TFb2FileTreeView = class(TShellTreeView)
   private
     FFileMask: string;

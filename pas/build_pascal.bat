@@ -86,8 +86,12 @@ echo === Сборка markdowntofb2_cli ===
 %FPC% %FPCFLAGS% markdowntofb2_cli.pas
 if errorlevel 1 goto error
 
+echo === Сборка markdowntohtml_cli ===
+%FPC% %FPCFLAGS% markdowntohtml_cli.pas
+if errorlevel 1 goto error
+
 echo.
-echo Готово: fb2parser_cli.exe, fb2markdown_cli.exe, fb2writer_cli.exe, fb2html_cli.exe, fb2index_cli.exe, fb2splitmerge_cli.exe, fb2normalizer_cli.exe, fb2txt_cli.exe, fb2epub_cli.exe, fb2fromepub_cli.exe, fb2tofb3_cli.exe, fb3tofb2_cli.exe, fb2todocx_cli.exe, docxtofb2_cli.exe, fb2toodt_cli.exe, odttofb2_cli.exe, htmltofb2_cli.exe, fb2tomobi_cli.exe, mobitofb2_cli.exe, markdowntofb2_cli.exe
+echo Готово: fb2parser_cli.exe, fb2markdown_cli.exe, fb2writer_cli.exe, fb2html_cli.exe, fb2index_cli.exe, fb2splitmerge_cli.exe, fb2normalizer_cli.exe, fb2txt_cli.exe, fb2epub_cli.exe, fb2fromepub_cli.exe, fb2tofb3_cli.exe, fb3tofb2_cli.exe, fb2todocx_cli.exe, docxtofb2_cli.exe, fb2toodt_cli.exe, odttofb2_cli.exe, htmltofb2_cli.exe, fb2tomobi_cli.exe, mobitofb2_cli.exe, markdowntofb2_cli.exe, markdowntohtml_cli.exe
 del *.ppu 2>nul
 del *.o 2>nul
 goto :eof

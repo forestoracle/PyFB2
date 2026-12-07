@@ -6,14 +6,20 @@ unit fb2statusbar;
   при ручном чтении, и при переходе по внутренним ссылкам.
 
   Панели (слева направо): книга («Название — Автор»), текущая глава,
-  «глава N из M», полоса прогресса. Во время загрузки книги полоса показывает
-  прогресс загрузки (0..100 %), после — прогресс чтения. Любую панель можно
-  выключить свойствами ShowBook/ShowChapter/ShowCounter/ShowProgress.
+  «N / M» (номер главы и всего заголовков), полоса прогресса. Во время загрузки
+  книги полоса показывает прогресс загрузки (0..100 %), после — прогресс чтения.
+  Любую панель можно выключить свойствами
+  ShowBook/ShowChapter/ShowCounter/ShowProgress; полоса прогресса по умолчанию
+  скрыта (ShowProgress = False) — её включает тот, кому она нужна. Ширина панели
+  счётчика считается по шрифту под самый длинный счётчик книги (не меньше трёх
+  разрядов, минимум 110 px), поэтому «123 / 456» не обрезается, а при смене
+  шрифта или масштаба экрана пересчитывается.
 
   Пример:
       S := TFb2StatusBar.Create(Self);
       S.Parent := Self;   S.Align := alBottom;
       S.Viewer := V;
+      S.ShowProgress := True;   // панель прогресса по умолчанию скрыта
       V.FileName := 'book.fb2';
 
   Требует fb2viewer.pas (пакет HtmlViewer 11) и LCL. GUI-модуль. }
@@ -40,6 +46,8 @@ type
     FShowProgress: Boolean;
     FLoading: Boolean;          { идёт загрузка книги — панель показывает её прогресс }
     FLoadPercent: Integer;
+    FCounterProbe: UnicodeString; { образец самого длинного счётчика книги }
+    FCounterWidth: Integer;       { ширина панели счётчика, использованная в раскладке }
 
     procedure SetViewer(const Value: TFb2Viewer);
     procedure SetShowBook(const Value: Boolean);
@@ -54,6 +62,7 @@ type
     procedure SetPanel(Index: Integer; const AText: UnicodeString);
     procedure DrawProgressBar(const Rect: TRect);
     procedure InvalidateProgress;
+    function CounterWidth(const AText: UnicodeString): Integer;
     function ReadingProgressPercent: Integer;
     function ProgressPercent: Integer;
     function BookCaption(Desc: TDescription): UnicodeString;
@@ -68,6 +77,8 @@ type
     property Loading: Boolean read FLoading;
   protected
     procedure Resize; override;
+    { Шрифт изменился (в т.ч. масштаб экрана) — пересчитать ширину счётчика. }
+    procedure FontChanged(Sender: TObject); override;
     { Полоса прогресса в последней панели (psOwnerDraw). }
     procedure DrawPanel(Panel: TStatusPanel; const Rect: TRect); override;
   published
@@ -80,10 +91,20 @@ type
     property ShowBook: Boolean read FShowBook write SetShowBook default True;
     property ShowChapter: Boolean read FShowChapter write SetShowChapter default True;
     property ShowCounter: Boolean read FShowCounter write SetShowCounter default True;
-    property ShowProgress: Boolean read FShowProgress write SetShowProgress default True;
+    { Панель прогресса (загрузка книги / прогресс чтения). По умолчанию скрыта. }
+    property ShowProgress: Boolean read FShowProgress write SetShowProgress default False;
   end;
 
 implementation
+
+const
+  { Базовая ширина панели счётчика «N / M»: прежние 90 px обрезали счётчики
+    при трёхзначных числах и крупном шрифте, поэтому минимум увеличен. }
+  cCounterMinWidth = 110;
+  { Поля вокруг текста счётчика (рамка панели + отступы), пиксели. }
+  cCounterPadding = 18;
+  { Ширина панели прогресса. }
+  cProgressWidth = 90;
 
 { Человекочитаемое имя автора (как в остальных модулях библиотеки). }
 function AuthorText(A: TAuthor): UnicodeString;
@@ -117,9 +138,11 @@ begin
   FShowBook := True;
   FShowChapter := True;
   FShowCounter := True;
-  FShowProgress := True;
+  FShowProgress := False;     { панель прогресса по умолчанию скрыта }
   FLoading := False;
   FLoadPercent := 0;
+  FCounterProbe := '';
+  FCounterWidth := cCounterMinWidth;
   LayoutPanels;
   Refresh;
 end;
@@ -258,11 +281,15 @@ begin
   W := ClientWidth - 4;
   if W < 80 then
     W := 80;
+  { Ширина панели счётчика — по образцу самого длинного счётчика книги
+    (см. CounterWidth); прежние жёсткие 90 px обрезали «123 / 456». }
+  if FCounterWidth < cCounterMinWidth then
+    FCounterWidth := cCounterMinWidth;
   Fixed := 0;
   if FShowCounter then
-    Inc(Fixed, 90);
+    Inc(Fixed, FCounterWidth);
   if FShowProgress then
-    Inc(Fixed, 90);
+    Inc(Fixed, cProgressWidth);
   Flex := W - Fixed;
   if Flex < 0 then
     Flex := 0;
@@ -292,14 +319,54 @@ begin
   end;
   if FShowCounter then
   begin
-    Panels[Idx].Width := 90;
+    Panels[Idx].Width := FCounterWidth;
     Inc(Idx);
   end;
   if FShowProgress then
   begin
-    Panels[Idx].Width := 90;
+    Panels[Idx].Width := cProgressWidth;
     Panels[Idx].Style := psOwnerDraw;   { рисуем полосу сами }
   end;
+end;
+
+{ Ширина панели счётчика под текст «N / M». Меряем шрифтом самой панели:
+  TBitmap.Canvas безопасен до создания окна, в отличие от Canvas контрола,
+  которому нужен хэндл. Ниже cCounterMinWidth не опускаемся. }
+function TFb2StatusBar.CounterWidth(const AText: UnicodeString): Integer;
+var
+  Bmp: TBitmap;
+  S: UTF8String;
+begin
+  Result := cCounterMinWidth;
+  if AText = '' then
+    Exit;
+  S := UTF8Encode(AText);
+  Bmp := TBitmap.Create;
+  try
+    Bmp.Canvas.Font.Assign(Font);
+    Result := Bmp.Canvas.TextWidth(S) + cCounterPadding;
+  finally
+    Bmp.Free;
+  end;
+  if Result < cCounterMinWidth then
+    Result := cCounterMinWidth;
+end;
+
+{ Смена шрифта (в т.ч. масштаба экрана) меняет ширину текста счётчика. }
+procedure TFb2StatusBar.FontChanged(Sender: TObject);
+var
+  W: Integer;
+begin
+  inherited FontChanged(Sender);
+  if (Panels = nil) or FUpdating then
+    Exit;
+  W := CounterWidth(FCounterProbe);
+  if W <> FCounterWidth then
+  begin
+    FCounterWidth := W;
+    LayoutPanels;
+  end;
+  Refresh;
 end;
 
 { LCL-строки — UTF-8, а DefaultSystemCodePage может быть 1251, поэтому
@@ -485,7 +552,8 @@ end;
 procedure TFb2StatusBar.Refresh;
 var
   Conv: TFb2ToHtmlConverter;
-  Idx, Total, P: Integer;
+  Idx, Total, P, W, Digits: Integer;
+  CounterText, CounterProbe: UnicodeString;
 begin
   if FUpdating then
     Exit;
@@ -512,6 +580,33 @@ begin
         Total := Conv.TocEntries.Count;
     end;
 
+    { Счётчик «N / M»: ширину панели считаем по самому длинному счётчику этой
+      книги — не короче трёх разрядов (книги с сотнями глав раньше обрезались),
+      а при большем числе глав — по числу разрядов Total. Так ширина не
+      «дёргается» при переходе с главы 9 на 10 и с 99 на 100, и всё влезает при
+      крупном шрифте / высоком DPI. Меряем только при смене образца и при смене
+      шрифта: Refresh вызывается на каждое событие прокрутки. }
+    CounterText := '';
+    CounterProbe := '';
+    if (Idx >= 0) and (Total > 0) then
+    begin
+      CounterText := Format('%d / %d', [Idx + 1, Total]);
+      Digits := Length(IntToStr(Total));
+      if Digits < 3 then
+        Digits := 3;
+      CounterProbe := StringOfChar('9', Digits) + ' / ' + IntToStr(Total);
+    end;
+    if CounterProbe <> FCounterProbe then
+    begin
+      FCounterProbe := CounterProbe;
+      W := CounterWidth(CounterProbe);
+      if W <> FCounterWidth then
+      begin
+        FCounterWidth := W;
+        LayoutPanels;
+      end;
+    end;
+
     P := 0;
     if FShowBook then
     begin
@@ -528,10 +623,7 @@ begin
     end;
     if FShowCounter then
     begin
-      if (Idx >= 0) and (Total > 0) then
-        SetPanel(P, Format('%d / %d', [Idx + 1, Total]))
-      else
-        SetPanel(P, '');
+      SetPanel(P, CounterText);
       Inc(P);
     end;
     if FShowProgress then

@@ -37,6 +37,7 @@ from typing import Dict, List, Optional, Union
 
 from .fb2_parser import TEXT_NODE, XLINK_HREF, Fb2Parser
 from .fb2_structures import (
+    STYLE_PRE,
     Annotation,
     Author,
     Binary,
@@ -87,6 +88,7 @@ h1, h2, h3, h4, h5, h6 { line-height: 1.25; }
 p { margin: 0; text-indent: 1.2em; }
 p.subtitle { text-align: center; font-weight: bold; text-indent: 0; margin: 1em 0; }
 p.empty-line { text-indent: 0; height: 1em; }
+pre { margin: 0.6em 0; font-size: 0.92em; overflow-x: auto; }
 blockquote { margin: 1em 2em; }
 blockquote.epigraph { font-style: italic; }
 .poem { margin: 1em 2em; }
@@ -98,6 +100,15 @@ blockquote.epigraph { font-style: italic; }
 table { border-collapse: collapse; margin: 1em auto; }
 td, th { border: 1px solid #888; padding: 0.2em 0.5em; }
 th { background: #eee; }
+table.callout { margin: 1em 0; }
+th.callout-note { background: #e8f0fe; border-left: 4px solid #4a6fd4; }
+th.callout-tip { background: #e6f6f2; border-left: 4px solid #2aa889; }
+th.callout-warning { background: #fdf3e0; border-left: 4px solid #d99b28; }
+th.callout-error { background: #fdeaea; border-left: 4px solid #d64545; }
+th.callout-question { background: #fff3e6; border-left: 4px solid #e08a2e; }
+th.callout-success { background: #eaf7ea; border-left: 4px solid #3aa03a; }
+th.callout-example { background: #f3ecfb; border-left: 4px solid #8a5cd1; }
+th.callout-quote { background: #f1f1f1; border-left: 4px solid #999999; }
 img { max-width: 100%; height: auto; }
 .cover { text-align: center; margin: 1em 0; }
 .image { text-align: center; margin: 1em 0; }
@@ -546,7 +557,10 @@ class Fb2ToHtmlConverter:
     def _render_block(self, block) -> str:
         """Отрисовать блочный элемент FB2 в HTML."""
         if isinstance(block, Paragraph):
-            return f"<p>{self._render_inline(block.content)}</p>"
+            inner = self._render_inline(block.content)
+            if block.style == STYLE_PRE:
+                return f"<pre>{inner}</pre>"
+            return f"<p>{inner}</p>"
         if isinstance(block, Subtitle):
             return f'<p class="subtitle">{self._render_inline(block.content)}</p>'
         if isinstance(block, EmptyLine):
@@ -624,7 +638,9 @@ class Fb2ToHtmlConverter:
         return "\n".join(p for p in parts if p)
 
     def _render_table(self, table: Table) -> str:
-        """Таблица -> <table>."""
+        """Таблица -> <table>; таблица-выноска получает class="callout"."""
+        style = table.style or ""
+        is_callout = style.lower().startswith("callout")
         rows: List[str] = []
         for row in table.rows:
             cells: List[str] = []
@@ -635,9 +651,13 @@ class Fb2ToHtmlConverter:
                     attrs += f' colspan="{cell.colspan}"'
                 if cell.rowspan is not None:
                     attrs += f' rowspan="{cell.rowspan}"'
+                if is_callout and cell.is_header:
+                    css_class = html_escape(style[7:].strip(), quote=True)
+                    attrs += f' class="{css_class}"'
                 cells.append(f"<{tag}{attrs}>{self._render_inline(cell.children)}</{tag}>")
             rows.append("<tr>" + "".join(cells) + "</tr>")
-        return "<table>" + "".join(rows) + "</table>"
+        open_tag = '<table class="callout">' if is_callout else "<table>"
+        return open_tag + "".join(rows) + "</table>"
 
     # --- Inline-разметка ---------------------------------------------------
     def _render_inline(self, nodes: List[StyleNode]) -> str:

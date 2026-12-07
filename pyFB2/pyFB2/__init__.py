@@ -108,6 +108,7 @@ from .fb2_to_docx import DocxBook, DocxImage, Fb2ToDocxConverter
 from .docx_to_fb2 import DocxToFb2Converter
 from .fb2_to_markdown import Fb2MarkdownWriter, Fb2ToMarkdownConverter
 from .markdown_to_fb2 import MarkdownToFb2Converter
+from .markdown_to_html import MarkdownToHtmlConverter
 from .fb2_to_html import Fb2ToHtmlConverter
 from .html_to_fb2 import HtmlToFb2Converter
 from .fb2_to_txt import Fb2ToTxtConverter
@@ -157,6 +158,7 @@ __all__ = [
     "DocxToFb2Converter",
     "Fb2ToMarkdownConverter", "Fb2MarkdownWriter",
     "MarkdownToFb2Converter",
+    "MarkdownToHtmlConverter",
     "Fb2ToHtmlConverter",
     "HtmlToFb2Converter",
     "Fb2ToTxtConverter",

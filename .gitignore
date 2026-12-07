@@ -32,6 +32,11 @@ pas/*.ppu
 pas/*.o
 pas/*.a
 pas/lib/
+pas/demo/lib/
+# pdfium.dll (7,5 МБ) кладётся рядом с демо-.exe вручную — см. pas/demo/README.md
+pas/demo/pdfium.dll
+# Резервные копии .lpk/.lpi, которые делает tools/replace_str.py
+pas/backup/
 packagefiles.xml
 # Сторонние исходники для pyfb2pdfview.lpk (клонируются по README_PASCAL.md)
 pas/thirdparty/

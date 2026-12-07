@@ -36,6 +36,7 @@
 | HTML → FB2 | [html_to_fb2.md](html_to_fb2.md) |
 | FB2 → Markdown | docstring `fb2_to_markdown.py` |
 | Markdown → FB2 | [markdown_to_fb2.md](markdown_to_fb2.md) |
+| Markdown → HTML | [markdown_to_html.md](markdown_to_html.md) |
 | FB2 → TXT | [fb2_to_txt.md](fb2_to_txt.md) |
 | FB2 → PDF (extra `[pdf]`) | docstring `fb2_to_pdf.py` |
 | PDF → FB2 (эвристически) | [pdf_to_fb2.md](pdf_to_fb2.md) |

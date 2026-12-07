@@ -331,6 +331,8 @@ class Fb2Writer:
         elem = ET.Element(f"{{{NS_FB}}}p")
         if p.id:
             elem.set("id", p.id)
+        if p.style:
+            elem.set("style", p.style)
         self._append_style(elem, p.content)
         return elem
 
@@ -374,6 +376,10 @@ class Fb2Writer:
     def _build_table(self, table: Table) -> ET.Element:
         """<table>."""
         elem = ET.Element(f"{{{NS_FB}}}table")
+        if table.style:
+            elem.set("style", table.style)
+        if table.id:
+            elem.set("id", table.id)
         for row in table.rows:
             tr = ET.SubElement(elem, f"{{{NS_FB}}}tr")
             for cell in row.cells:
