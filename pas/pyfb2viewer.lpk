@@ -6,7 +6,7 @@
     <Type Value="RunAndDesignTime"/>
     <Author Value="pyFB2"/>
     <License Value="MIT"/>
-    <Description Value="FB2 viewer components: TFb2Viewer (FB2 to HTML via THtmlViewer), TFb2Outline (heading tree with navigation) and TFb2ViewerToolbar (reader toolbar: history, font size, find, print). Requires the HtmlViewer package (FrameViewer09) and printer4lazarus. NOTE: the package is named pyfb2viewer (not fb2viewer) because Lazarus regenerates a package unit named after the package, which would overwrite the component unit fb2viewer.pas."/>
+    <Description Value="FB2 viewer components: TFb2Viewer (FB2 to HTML via THtmlViewer), TFb2Outline (heading tree with navigation), TFb2HeadingEditor (heading nesting editor with FB2 save), TFb2MetadataPanel, TFb2RenameList, TFb2FileTreeView, TFb2FileListView and TFb2ViewerToolbar (reader toolbar: history, font size, find, print). Requires the HtmlViewer package (FrameViewer09) and printer4lazarus. NOTE: the package is named pyfb2viewer (not fb2viewer) because Lazarus regenerates a package unit named after the package, which would overwrite the component unit fb2viewer.pas."/>
     <CompilerOptions>
       <Version Value="11"/>
       <PathDelim Value="\"/>
@@ -23,7 +23,7 @@
       </Parsing>
     </CompilerOptions>
     <Version Major="1" Minor="0"/>
-    <Files Count="13">
+    <Files Count="14">
       <Item1>
         <Filename Value="fb2_structures.pas"/>
         <UnitName Value="fb2_structures"/>
@@ -77,6 +77,10 @@
         <Filename Value="fb2_archive.pas"/>
         <UnitName Value="fb2_archive"/>
       </Item13>
+      <Item14>
+        <Filename Value="fb2headingeditor.pas"/>
+        <UnitName Value="fb2headingeditor"/>
+      </Item14>
     </Files>
     <CompatibilityMode Value="True"/>
     <RequiredPkgs Count="3">

@@ -70,5 +70,6 @@
 - [pas/README_PASCAL.md](../pas/README_PASCAL.md) — статус порта, состав,
   сборка и отличия от Python-версии.
 - [fb2_viewer.md](fb2_viewer.md) — опциональные GUI-компоненты: `pas/fb2viewer.pas`
-  (просмотр FB2 на `THtmlViewer` из BerndGabriel/HtmlViewer) и
-  `pas/fb2outline.pas` (дерево заголовков на `TTreeView` с навигацией).
+  (просмотр FB2 на `THtmlViewer` из BerndGabriel/HtmlViewer),
+  `pas/fb2outline.pas` (дерево заголовков на `TTreeView` с навигацией) и
+  `pas/fb2headingeditor.pas` (редактор вложенности заголовков с сохранением FB2).

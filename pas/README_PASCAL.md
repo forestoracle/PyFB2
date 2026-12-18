@@ -143,8 +143,9 @@ fb2html_cli test_book.fb2 book.html images
   > компонент `fb2viewer.pas`.
 - Установка: `Package → Open Package File → pas/pyfb2viewer.lpk → Compile →
   Install`; после этого на палитре (вкладка «FB2») появятся `TFb2Viewer`,
-  `TFb2Outline`, `TFb2ViewerToolbar`, `TFb2StatusBar`, `TFb2MetadataPanel`,
-  `TFb2RenameList`, `TFb2FileTreeView`, `TFb2FileListView`.
+  `TFb2Outline`, `TFb2HeadingEditor`, `TFb2ViewerToolbar`, `TFb2StatusBar`,
+  `TFb2MetadataPanel`, `TFb2RenameList`, `TFb2FileTreeView`,
+  `TFb2FileListView`.
 - Использование: положить на форму `TFb2Viewer` и `TFb2Outline`, связать
   (`Outline.Viewer := Viewer`) и задать `Viewer.FileName` — компонент
   сконвертирует книгу во временный каталог и откроет её в `THtmlViewer`
@@ -194,6 +195,13 @@ fb2html_cli test_book.fb2 book.html images
   раскладку.
 - `fb2metadatapanel.pas` (`TFb2MetadataPanel`) — карточка книги: просмотр и
   правка `<description>` с записью обратно в FB2 через `fb2_writer`.
+- `fb2headingeditor.pas` (`TFb2HeadingEditor`) — редактор уровня вложенности
+  заголовков на `TTreeView`: тела книги и секции показаны деревом, кнопки
+  «←» / «→» (и `Ctrl+←` / `Ctrl+→`) выносят секцию на уровень выше или вкладывают
+  в предыдущий заголовок (поддерево переезжает целиком), «Сохранить» пишет FB2
+  через `fb2_writer`. Свойства `FileName`, `ShowButtons`, `Modified`, `Book`,
+  `Tree`; методы `LoadFromFile`, `SaveToFile`, `Revert`, `IndentSelected`,
+  `OutdentSelected`.
 - `fb2renamelist.pas` (`TFb2RenameList`) — предпросмотр переименования «было →
   станет» по шаблону (`fb2_renamer`/`fb2_group_renamer`) с выполнением по кнопке.
 - `fb2filetreeview.pas` (`TFb2FileTreeView`) — дерево файловой системы
