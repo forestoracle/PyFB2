@@ -21,6 +21,11 @@ PDF текст (через ``pypdf``), восстанавливает струк
     * колонтитулы, номера страниц и таблицы распознаются плохо;
     * изображения не переносятся.
 
+Перед разбором выполняется проверка готовности PDF
+(:func:`~pdf_readiness.check_pdf_readiness`): если текстового слоя нет
+(скан), поднимается :class:`~fb2_errors.Fb2ConversionError` вместо сборки
+пустого FB2. Отключается параметром ``check_readiness=False``.
+
 Требует пакет ``pypdf`` (extra ``pyFB2[pdf]``).
 
 Пример::
@@ -37,6 +42,7 @@ from __future__ import annotations
 import bisect
 import io
 import json
+import logging
 import math
 import sys
 import uuid
@@ -65,12 +71,15 @@ from .fb2_structures import (
     TitleInfo,
 )
 from .fb2_writer import TEXT_NODE, Fb2Writer
+from .pdf_readiness import PdfReadiness, check_reader_readiness
 
 #: Жанр по умолчанию (в PDF нет жанров).
 DEFAULT_GENRE = "prose"
 
 #: Язык по умолчанию.
 DEFAULT_LANG = "ru"
+
+logger = logging.getLogger(__name__)
 
 #: Отступ первой строки (pt), считающийся началом нового абзаца.
 _INDENT_THRESHOLD = 4.0
@@ -139,6 +148,9 @@ class PdfToFb2Converter:
         при их отсутствии структура строится по размеру шрифта заголовков.
     :param detect_headings: в режиме без закладок определять заголовки по
         размеру шрифта.
+    :param check_readiness: проверять наличие текстового слоя перед разбором;
+        для скана без текста поднимается :class:`Fb2ConversionError`, для
+        частично текстового PDF пишется предупреждение в ``logging``.
     """
 
     def __init__(
@@ -149,6 +161,7 @@ class PdfToFb2Converter:
         program_used: str = "pyFB2",
         use_outline: bool = True,
         detect_headings: bool = True,
+        check_readiness: bool = True,
     ) -> None:
         self.source = source
         self.default_genre = default_genre
@@ -156,6 +169,7 @@ class PdfToFb2Converter:
         self.program_used = program_used
         self.use_outline = use_outline
         self.detect_headings = detect_headings
+        self.check_readiness = check_readiness
         self.writer = Fb2Writer()
         self._book: Optional[FictionBook] = None
         self._reset()
@@ -164,12 +178,18 @@ class PdfToFb2Converter:
         """Очистить состояние для нового преобразования."""
         self._body_size: float = 11.0
         self._leading: float = 0.0
+        self._readiness: Optional[PdfReadiness] = None
 
     # --- Публичный API -----------------------------------------------------
     @property
     def book(self) -> Optional[FictionBook]:
         """Последняя собранная структура :class:`FictionBook` (или None)."""
         return self._book
+
+    @property
+    def readiness(self) -> Optional[PdfReadiness]:
+        """Результат последней проверки готовности PDF (или None)."""
+        return self._readiness
 
     def convert(
         self, source: Optional[Union[str, Path, bytes]] = None
@@ -186,6 +206,8 @@ class PdfToFb2Converter:
         self._reset()
         reader = self._open_reader(self.source)
         pages_lines = [self._page_lines(page) for page in reader.pages]
+        if self.check_readiness:
+            self._analyze_readiness(reader, pages_lines)
         self._body_size = self._detect_body_size(pages_lines)
         self._leading = self._detect_leading(pages_lines)
         for lines in pages_lines:
@@ -256,6 +278,36 @@ class PdfToFb2Converter:
             raise Fb2ConversionError(f"Не удалось открыть PDF: {exc}") from exc
 
     # --- Извлечение текста -------------------------------------------------
+    def _analyze_readiness(
+        self, reader: PdfReader, pages_lines: Sequence[List[_Line]]
+    ) -> None:
+        """Проверить текстовый слой: упасть на скане или предупредить."""
+        page_texts = [" ".join(line.text for line in lines) for lines in pages_lines]
+        readiness = check_reader_readiness(reader, page_texts=page_texts)
+        self._readiness = readiness
+        if readiness.pages_with_text == 0:
+            details = (
+                f" ({'; '.join(readiness.reasons)})" if readiness.reasons else ""
+            )
+            raise Fb2ConversionError(
+                "В PDF не найден текстовый слой (вероятно, это скан или изображения); "
+                f"для преобразования требуется распознавание (OCR){details}"
+            )
+        if readiness.broken_text:
+            logger.warning(
+                "PDF: текст извлекается, но похож на мусор/битую кодировку "
+                "(подозрительных символов %d, средняя длина слова %.2f)",
+                readiness.suspicious_chars,
+                readiness.avg_token_len,
+            )
+        elif not readiness.ready:
+            logger.warning(
+                "PDF: текстовый слой найден только на %d из %d страниц — "
+                "часть содержимого может быть потеряна",
+                readiness.pages_with_text,
+                readiness.sampled_pages,
+            )
+
     @staticmethod
     def _page_lines(page) -> List[_Line]:
         """Собрать строки страницы (текст + координаты + размер шрифта)."""

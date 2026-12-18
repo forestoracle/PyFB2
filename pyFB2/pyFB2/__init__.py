@@ -3,8 +3,9 @@
 Пакет предоставляет разбор, сериализацию, валидацию по XSD, нормализацию
 (авто-исправление), разбиение/слияние книг, скачивание обложек и аннотаций,
 индекс библиотеки, упаковку книг в ZIP-архивы (``.fb2.zip``) и обратную
-распаковку, а также двустороннюю конвертацию FB2 с форматами EPUB, DOCX, ODT,
-MOBI, FB3, Markdown и HTML и экспорт в TXT и PDF.
+распаковку, проверку готовности PDF к преобразованию без OCR, а также
+двустороннюю конвертацию FB2 с форматами EPUB, DOCX, ODT, MOBI, FB3,
+Markdown и HTML и экспорт в TXT и PDF.
 
 Пример::
 
@@ -170,6 +171,7 @@ __all__ = [
     "Fb3ToFb2Converter",
     "Fb2ToPdfConverter",
     "PdfToFb2Converter",
+    "PdfReadiness", "PageStats", "check_pdf_readiness",
     # --- опциональное (требует extras [wiki]) ---
     "WikipediaAuthor",
 ]
@@ -179,9 +181,10 @@ def __getattr__(name: str):
     """Ленивый доступ к опциональным (extras) сущностям.
 
     ``WikipediaAuthor`` требует пакетов ``requests``/``beautifulsoup4``/
-    ``markdownify`` (extra ``pyFB2[wiki]``), а ``Fb2ToPdfConverter`` и
-    ``PdfToFb2Converter`` — ``reportlab``/``pypdf`` (extra ``pyFB2[pdf]``).
-    Поэтому они импортируются только при обращении.
+    ``markdownify`` (extra ``pyFB2[wiki]``), а ``Fb2ToPdfConverter``,
+    ``PdfToFb2Converter`` и проверка готовности PDF (``PdfReadiness``,
+    ``PageStats``, ``check_pdf_readiness``) — ``reportlab``/``pypdf``
+    (extra ``pyFB2[pdf]``). Поэтому они импортируются только при обращении.
     """
     if name == "WikipediaAuthor":
         from .fb2_wiki import WikipediaAuthor
@@ -195,11 +198,28 @@ def __getattr__(name: str):
         from .pdf_to_fb2 import PdfToFb2Converter
 
         return PdfToFb2Converter
+    if name == "PdfReadiness":
+        from .pdf_readiness import PdfReadiness
+
+        return PdfReadiness
+    if name == "PageStats":
+        from .pdf_readiness import PageStats
+
+        return PageStats
+    if name == "check_pdf_readiness":
+        from .pdf_readiness import check_pdf_readiness
+
+        return check_pdf_readiness
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 if TYPE_CHECKING:  # pragma: no cover
     from .fb2_to_pdf import Fb2ToPdfConverter  # noqa: F401
+    from .pdf_readiness import (  # noqa: F401
+        PageStats,
+        PdfReadiness,
+        check_pdf_readiness,
+    )
     from .pdf_to_fb2 import PdfToFb2Converter  # noqa: F401
     from .fb2_wiki import WikipediaAuthor  # noqa: F401
 

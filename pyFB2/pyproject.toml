@@ -63,6 +63,7 @@ pyfb2-mobi2fb2 = "pyFB2.mobi_to_fb2:main"
 pyfb2-to-fb3 = "pyFB2.fb2_to_fb3:main"
 pyfb2-fb32fb2 = "pyFB2.fb3_to_fb2:main"
 pyfb2-pdf2fb2 = "pyFB2.pdf_to_fb2:main"
+pyfb2-pdf-check = "pyFB2.pdf_readiness:main"
 pyfb2-wiki = "pyFB2.fb2_wiki:main"
 
 [tool.setuptools.packages.find]

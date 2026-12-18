@@ -2,7 +2,7 @@
 
 ## Что сделано
 
-Один argparse-CLI с 16 подкомандами (все инструменты pyFB2 в одной точке входа). Плюс зарегистрирован console-script `pyfb2`; без установки доступно `python -m pyFB2.fb2tools`.
+Один argparse-CLI с 17 подкомандами (все инструменты pyFB2 в одной точке входа). Плюс зарегистрирован console-script `pyfb2`; без установки доступно `python -m pyFB2.fb2tools`.
 
 ### Подкоманды
 
@@ -13,6 +13,7 @@
 | `normalize` | нормализация/авто-исправление (`--dry-run`, `--validate`) | `fb2_normalizer` |
 | `rewrite` | пересборка формы FB2: структуры → XML (`--validate`, `--force`) | `fb2_rewrite` |
 | `convert` | FB2 ↔ EPUB/DOCX/ODT/MOBI/FB3/Markdown/HTML/PDF, FB2 → TXT (`--epub3`, `--toc`) | 17 конвертеров |
+| `pdf-check` | готовность PDF к конвертации без OCR (`--json`, `--sample`) | `pdf_readiness` (extra `[pdf]`) |
 | `split` | разбиение по главам/размеру/на N частей | `fb2_split_merge` |
 | `merge` | слияние книг (`--title`) | `fb2_split_merge` |
 | `fetch` | обложка/аннотация из Open Library, Google Books и FantLab | `fb2_web_metadata` |
@@ -26,7 +27,7 @@
 | `unzip` | распаковка архивов: берутся только `.fb2`, защита от «Zip Slip» (`--out-dir`, `--remove`, `--dry-run`) | `fb2_unzip` |
 
 ### Ключевые решения
-- **Ленивые импорты** внутри обработчиков: быстрый старт, а опциональные модули (`fb2_to_pdf` — reportlab, `pdf_to_fb2` — pypdf, `wiki` — requests) подключаются через `_require_module()` с понятным сообщением `pip install "pyFB2[pdf]"`.
+- **Ленивые импорты** внутри обработчиков: быстрый старт, а опциональные модули (`fb2_to_pdf` — reportlab, `pdf_to_fb2`/`pdf_readiness` — pypdf, `wiki` — requests) подключаются через `_require_module()` с понятным сообщением `pip install "pyFB2[pdf]"`.
 - **Автоопределение направления конвертации** по расширениям (`_resolve_conversion`): `book.fb2 → book.epub` = экспорт, `book.md → book.fb2` = импорт; иначе `--to ФОРМАТ`.
 - **Единые коды возврата**: `0` — успех, `1` — ошибка выполнения, `2` — ошибка запуска (нет команды, неверные параметры).
 - Разделяемая логика: `_collect_fb2` (файл/каталог), `_sibling_destination` (out-dir/suffix), `_error` (stderr).
@@ -42,6 +43,8 @@ pyfb2 convert book.md back.fb2
 pyfb2 convert book.fb2 book.odt
 pyfb2 convert book.fb2 book.mobi
 pyfb2 convert book.fb2 book.fb3
+pyfb2 convert book.fb3 back.fb2
+pyfb2 pdf-check book.pdf
 pyfb2 split book.fb2 -o parts --by parts --parts 3
 pyfb2 merge out.fb2 a.fb2 b.fb2 --title "Сборник"
 pyfb2 fetch book.fb2 --cover-out covers/

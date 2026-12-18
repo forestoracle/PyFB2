@@ -40,6 +40,7 @@
 | FB2 → TXT | [fb2_to_txt.md](fb2_to_txt.md) |
 | FB2 → PDF (extra `[pdf]`) | docstring `fb2_to_pdf.py` |
 | PDF → FB2 (эвристически) | [pdf_to_fb2.md](pdf_to_fb2.md) |
+| Проверка готовности PDF к конвертации без OCR | [pdf_readiness.md](pdf_readiness.md) |
 
 ## Утилиты, библиотека, сеть
 
@@ -56,7 +57,7 @@
 
 ## Командная строка
 
-- [fb2tools.md](fb2tools.md) — единая команда `pyfb2` (16 подкоманд) и узкие
+- [fb2tools.md](fb2tools.md) — единая команда `pyfb2` (17 подкоманд) и узкие
   console-scripts.
 
 ## Прочее

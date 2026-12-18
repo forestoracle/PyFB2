@@ -28,6 +28,10 @@ path = converter.write("book.pdf", "book.fb2")
   `<empty-line>`.
 - **Без закладок** (`use_outline=False` или их нет) структура строится по
   размеру шрифта: крупные строки → заголовки, уровни — по убыванию размера.
+- **Проверка готовности** (`check_readiness=True`): перед разбором вызывается
+  `pdf_readiness.check_reader_readiness` — для скана без текстового слоя
+  поднимается `Fb2ConversionError`, для `partial`/`broken_text` пишется
+  предупреждение в `logging`, отчёт доступен в `converter.readiness`.
 - Итог сериализуется `Fb2Writer` и проходит XSD-валидацию.
 
 ## Параметры
@@ -39,6 +43,7 @@ path = converter.write("book.pdf", "book.fb2")
 | `program_used` | `pyFB2` | значение `<program-used>` |
 | `use_outline` | `True` | восстанавливать структуру по закладкам PDF |
 | `detect_headings` | `True` | заголовки по размеру шрифта (без закладок) |
+| `check_readiness` | `True` | проверять текстовый слой; скан → `Fb2ConversionError` |
 
 ## Ограничения
 
@@ -47,11 +52,14 @@ path = converter.write("book.pdf", "book.fb2")
 - Колонтитулы, номера страниц, многоколоночная вёрстка и таблицы
   распознаются плохо.
 - Изображения не переносятся.
-- Для сканов без текстового слоя (нет OCR) результат будет пустым.
+- Для сканов без текстового слоя (нет OCR) поднимается `Fb2ConversionError`;
+  отключить проверку можно через `check_readiness=False` (тогда результат
+  будет пустым). Подробнее — [pdf_readiness.md](pdf_readiness.md).
 
 ## CLI
 
 ```sh
 pyfb2 convert book.pdf book.fb2     # автоопределение направления
 pyfb2-pdf2fb2 book.pdf              # узкая команда
+pyfb2 pdf-check book.pdf            # проверка готовности без OCR
 ```

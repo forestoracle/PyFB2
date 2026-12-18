@@ -4,7 +4,8 @@
 Модуль объединяет в одну точку входа (подкоманды) все инструменты пакета:
 разбор и вывод метаданных, валидацию по XSD, нормализацию и пересборку формы
 (rewrite), конвертацию
-(EPUB 2/3, DOCX, Markdown, HTML, TXT, PDF и обратно), разбиение и слияние,
+(EPUB 2/3, DOCX, Markdown, HTML, TXT, PDF и обратно), проверку готовности PDF
+к преобразованию без OCR, разбиение и слияние,
 индекс библиотеки, перекодировку, переименование, сканеры, извлечение
 обложки, упаковку/распаковку ZIP-архивов и сетевые функции
 (обложки/аннотации, статья об авторе).
@@ -17,6 +18,7 @@
     python -m pyFB2.fb2tools rewrite library/ --out-dir clean --validate
     python -m pyFB2.fb2tools convert book.fb2 book.epub --epub3
     python -m pyFB2.fb2tools convert book.epub book.fb2
+    python -m pyFB2.fb2tools pdf-check book.pdf
     python -m pyFB2.fb2tools split book.fb2 -o parts --by parts --parts 3
     python -m pyFB2.fb2tools merge out.fb2 a.fb2 b.fb2 --title "Сборник"
     python -m pyFB2.fb2tools fetch book.fb2 --cover-out covers/
@@ -187,6 +189,20 @@ def build_parser() -> argparse.ArgumentParser:
         "--image-dir", default="images", help="каталог картинок (html/md)"
     )
     p.set_defaults(handler=cmd_convert)
+
+    # --- pdf-check --------------------------------------------------------
+    p = subparsers.add_parser(
+        "pdf-check", help="проверка готовности PDF к конвертации без OCR"
+    )
+    p.add_argument("source", help="PDF-файл")
+    p.add_argument(
+        "--sample",
+        type=int,
+        default=None,
+        help="сколько страниц анализировать (по умолчанию 30)",
+    )
+    p.add_argument("--json", action="store_true", help="вывести отчёт в JSON")
+    p.set_defaults(handler=cmd_pdf_check)
 
     # --- split ------------------------------------------------------------
     p = subparsers.add_parser("split", help="разбиение FB2 на части")
@@ -650,6 +666,41 @@ def cmd_convert(args) -> int:
     path = converter.write(source, target)
     print(f"Создано: {path}")
     return EXIT_OK
+
+
+def cmd_pdf_check(args) -> int:
+    """Проверить, пригоден ли PDF к преобразованию без OCR."""
+    source = Path(args.source)
+    if not source.is_file():
+        _error(f"файл не найден: {source}")
+        return EXIT_ERRORS
+    try:
+        module = _require_module("pdf_readiness", "pdf")
+    except RuntimeError as exc:
+        _error(str(exc))
+        return EXIT_ERRORS
+    if args.sample is not None and args.sample < 1:
+        _error("--sample должен быть положительным")
+        return EXIT_USAGE
+
+    try:
+        report = module.check_pdf_readiness(
+            source,
+            max_sampled_pages=args.sample or module.MAX_SAMPLED_PAGES,
+        )
+    except (OSError, ValueError, RuntimeError) as exc:
+        _error(str(exc))
+        return EXIT_ERRORS
+
+    if args.json:
+        import json
+
+        payload = report.to_dict()
+        payload["source"] = str(source)
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        print(module.format_readiness(report, source=source))
+    return EXIT_OK if report.ready else EXIT_ERRORS
 
 
 def cmd_split(args) -> int:

@@ -25,6 +25,20 @@
   повторного чтения она видна в дереве как «(без заголовка)». Документация —
   `doc/fb2_viewer.md`, проверено тестом (53 проверки: переносы, поддерево,
   сохранение и повторное чтение).
+- **Проверка готовности PDF к преобразованию без OCR** (`pyFB2/pdf_readiness.py`,
+  extra `[pdf]`): `check_pdf_readiness(source)` / `check_reader_readiness(reader)`
+  возвращают `PdfReadiness` с вердиктом `ready` / `partial` / `needs_ocr` /
+  `broken_text`. Проверяются текстовый слой (`pypdf`), страницы-сканы
+  (`/Subtype /Image` без текста), мусор/битая кодировка (PUA, `U+FFFD`,
+  латиница с диакритикой, текст по буквам), признаки уже выполненного OCR
+  (`/Producer`/`/Creator`, невидимый текст `3 Tr`), выборка до 30 страниц,
+  отчёт `to_dict()` / `format_readiness()`. `PdfToFb2Converter(check_readiness=True)`
+  теперь падает с `Fb2ConversionError` на скане без текстового слоя (вместо
+  пустого FB2), предупреждает в `logging` о `partial`/`broken_text` и отдаёт
+  отчёт в свойстве `readiness`; отключается `check_readiness=False`. CLI:
+  `pyfb2 pdf-check book.pdf [--json] [--sample N]` и `pyfb2-pdf-check`.
+  Документация — `doc/pdf_readiness.md`; тесты — `pyFB2/tests/test_pdf_readiness.py`
+  (22 теста).
 - **Конвертер Markdown → HTML** (`pyFB2/markdown_to_html.py`,
   `pas/markdown_to_html.pas`): классы `MarkdownToHtmlConverter` /
   `TMarkdownToHtmlConverter` собирают самостоятельный HTML5-документ

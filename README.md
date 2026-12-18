@@ -25,6 +25,10 @@ EPUB, DOCX, ODT, MOBI, FB3, Markdown, HTML, TXT, PDF.
   содержимому книг (FTS5, сниппеты, ранжирование BM25).
 - **Конвертеры** (в обе стороны): EPUB, DOCX, ODT, MOBI, FB3, Markdown, HTML;
   импорт PDF (эвристический) и экспорт в TXT/PDF.
+- **Проверка PDF без OCR** — `check_pdf_readiness`: определяет, готов ли PDF к
+  преобразованию в DOCX/FB2 без распознавания (текстовый слой, сканы, битая
+  кодировка, уже выполненный OCR); конвертер `PdfToFb2Converter` использует её
+  перед разбором.
 - **Утилиты**: перекодировка (`Fb2Transcoder`), переименование
   (`FB2Renamer`), сканеры авторов/кодировок, поиск статьи об авторе в
   Википедии (`fb2_wiki`).
@@ -159,7 +163,19 @@ Fb2ToHtmlConverter(image_dir="images", include_toc=True).write("book.fb2", "book
 # FB2 -> TXT (обычный текст)
 from pyFB2.fb2_to_txt import Fb2ToTxtConverter
 Fb2ToTxtConverter(include_toc=True, line_width=80).write("book.fb2", "book.txt")
+
+# Проверка PDF перед конвертацией: нужен ли OCR
+from pyFB2 import check_pdf_readiness
+report = check_pdf_readiness("book.pdf")
+print(report.verdict)        # ready / partial / needs_ocr / broken_text
+if report.ready:
+    from pyFB2 import PdfToFb2Converter
+    PdfToFb2Converter().write("book.pdf", "book.fb2")
 ```
+
+Проверка PDF отвечает на вопрос «можно ли конвертировать без распознавания»:
+текстовый слой, страницы-сканы, битая кодировка, признаки уже выполненного
+OCR. Подробнее — [doc/pdf_readiness.md](doc/pdf_readiness.md).
 
 У каждого конвертера единый интерфейс:
 
@@ -179,6 +195,7 @@ pyfb2 normalize book.fb2 --dry-run      # нормализация/авто-ис
 pyfb2 convert book.fb2 book.epub        # конвертация (и обратно)
 pyfb2 convert book.fb2 --to pdf         # формат через --to
 pyfb2 convert book.pdf book.fb2         # PDF -> FB2 (структура по закладкам)
+pyfb2 pdf-check book.pdf                # готов ли PDF к конвертации без OCR
 pyfb2 split book.fb2 -o parts/          # разбиение на части
 pyfb2 merge out.fb2 a.fb2 b.fb2         # слияние книг
 pyfb2 fetch book.fb2 --cover-out covers # обложка/аннотация из сети
@@ -219,6 +236,7 @@ pyfb2-to-fb3   book.fb2                  # FB2 -> FB3 (FictionBook 3, OPC/ZIP)
 pyfb2-to-txt   book.fb2                  # FB2 -> TXT
 pyfb2-to-pdf   book.fb2                  # FB2 -> PDF
 pyfb2-pdf2fb2  book.pdf                  # PDF -> FB2 (эвристически)
+pyfb2-pdf-check book.pdf                 # проверка PDF без OCR (код 0 — готов)
 pyfb2-md2fb2   book.md                   # Markdown -> FB2
 pyfb2-html2fb2 book.html                 # HTML -> FB2
 pyfb2-odt2fb2  book.odt                  # ODT -> FB2
@@ -302,6 +320,7 @@ pyFB2/
     fb2_unzip.py         # распаковка архивов FB2
     *_to_*.py            # конвертеры (epub/docx/markdown/html/txt/pdf)
     fb2_wiki.py          # статья об авторе в Википедии
+    pdf_readiness.py     # проверка готовности PDF к конвертации без OCR
     resources/           # XSD-схемы, genres.json
   tests/                 # pytest-тесты (в т.ч. round-trip)
   setup.py / pyproject.toml
