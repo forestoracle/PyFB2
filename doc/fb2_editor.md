@@ -2,8 +2,8 @@
 
 Документ фиксирует итоги обсуждения вариантов WYSIWYG-редактора FB2 на
 FreePascal (2026-12-19) и служит ТЗ/планом работ.
-Статус: **M0–M2 выполнены** (lossless I/O, ядро `fb2_edit`/`fb2_inline`,
-GUI-каркас редактора); следующий этап — M3 (блоки-редакторы и полный охват FB2).
+Статус: **M0–M3 выполнены** (lossless I/O, ядро `fb2_edit`/`fb2_inline`,
+GUI-каркас и блоки-редакторы M3); следующий этап — M4 (развитие).
 
 ## Вводные и ограничения (зафиксировано)
 
@@ -216,6 +216,85 @@ GUI-каркас редактора); следующий этап — M3 (бло
   `fb2blocklist` (для `SynEdit` они подключаются из исходников, например в
   демо через `OtherUnitFiles`).
 
+### M3 — блоки-редакторы и полный охват (выполнено)
+
+- `fb2_edit.pas`:
+  - пакетные транзакции `BeginBatch`/`CommitBatch`/`RollbackBatch`/`InBatch`
+    (команды внутри пакета не коммитят, одна транзакция Undo);
+  - блоки: `AddBlock` (с автообёрткой контента секции с подсекциями),
+    `DeleteBlock` (чистит неиспользуемые `<binary>`), `MoveBlock`,
+    `WrapBlockInCite`/`UnwrapCite`; эпиграфы секции `AddEpigraph`/
+    `DeleteEpigraph`/`MoveEpigraph`;
+  - контейнеры: `AddContainerBlock` (p/subtitle/empty-line/verse/stanza/poem/
+    cite/table/image/text-author для section/cite/epigraph/poem/stanza/title/
+    annotation), `DeleteContainerItem`, `MoveContainerItem`,
+    `SetContainerTextAuthors`; экспортированы `ContainerItems`/
+    `ContainerTextAuthors`;
+  - стихи: `SetPoemTitle`, `SetPoemDate`, `SetStanzaVerses` (сохранение
+    существующих абзацев стихов через `InlineSetText`);
+  - таблицы: `SetTableSize`, `SetTableCellText`, `SetTableHeaderRow`;
+  - картинки: `SetImageAttrs`, `AddImageFromFile` (тип по сигнатуре через
+    `fb2_images`, base64-кодирование, уникальный id), `UniqueId`,
+    `PruneUnusedBinaries`;
+  - сноски: `FindNotesBody`, `InsertNoteLink` (создаёт/дополняет тело
+    `name="notes"`, уникальный id `note-N`, ссылку `<a type="note" href="#id">`
+    на выделенный диапазон);
+  - секции: `AddSection` (новая секция с заголовком «Новая глава»; контент
+    родителя при добавлении подсекции оборачивается в анонимную подсекцию),
+    `DeleteSection` (нельзя удалить единственную секцию тела), `MoveSection`,
+    `IndentSection`, `OutdentSection`;
+  - `NormalizeForSave` — рекурсивная автообёртка смешанных секций
+    (вызывается при сохранении в редакторе).
+- `fb2blockeditors.pas` — диалоги сложных блоков (работают с `TFb2Document`
+  внутри пакетной транзакции вызывающего):
+  - cite / epigraph: список элементов (p/subtitle/empty-line), текст
+    выбранного, добавление/удаление/перемещение, авторы `text-author` по
+    строкам;
+  - poem: заголовок, строфы (список), строки выбранной строфы, добавление/
+    удаление/перемещение строф, авторы, дата (`value` и текст);
+  - table: `TStringGrid`, редактирование текста ячеек, +/− строк и столбцов,
+    флажок «первая строка — заголовки» (`th`); размер меняется только если
+    пользователь его изменил (colspan/rowspan существующих ячеек не ломаются);
+  - image: href по существующим `<binary>` или импорт из файла, alt/title.
+- `fb2blocklist.pas`: блоки-виды `fbkEpigraph`/`fbkEmptyLine`/`fbkCite`/
+  `fbkPoem`/`fbkTable`/`fbkImage`, эпиграфы секции в списке, сводки с
+  превью текста, событие `OnEditComplex`, `SelectedItem`/`IndexOfBlock`/
+  `SelectBlockIndex`, `InsertNoteLink`; `ShowSection` больше не раскладывает
+  старые виды (защита от обращения к удалённым объектам после правок/Undo).
+- `fb2bookeditor.pas`:
+  - на вкладке «Блоки» панель операций: `+Абз/+Подзаг/+Цитата/+Стихи/+Табл/
+    +Картинка/+Пустая/+Эпигр`, «Удалить», `↑/↓`, «В цитату», «Развернуть»,
+    «Сноска…» (из выделения в in-place редакторе);
+  - в дереве структуры панель операций над секциями: `+`, `−`, `↑`, `↓`,
+    вложить/вынести (`→`/`←`);
+  - двойной клик по cite/epigraph/poem/table/image открывает диалог в
+    `BeginBatch`/`CommitBatch`/`RollbackBatch`; при отмене книга-снимок
+    заменяет объекты, дерево и блоки перестраиваются;
+  - `SaveBook` перед записью вызывает `NormalizeForSave`, сохраняет и
+    показывает в статусе число обёрнутых секций и замечаний валидатора;
+  - публичные команды M3 для кода/тестов: `AddBlock`, `DeleteSelectedBlock`,
+    `MoveSelectedBlock`, `WrapSelectedInCite`, `UnwrapSelectedCite`,
+    `InsertNoteForSelection`, `EditComplexBlock`, `SelectSection`,
+    `AddSectionToSelected`, `DeleteSelectedSection`, `MoveSelectedSection`,
+    `IndentSelectedSection`, `OutdentSelectedSection`.
+- Демо `fb2bookeditor_app`: пример дополнен эпиграфом, стихотворением и
+  таблицей; подсказка обновлена.
+- Тесты: `pas/tests/test_edit.pas` — 190 проверок (M3: пакет, блоки,
+  контейнеры, таблицы, стихи, картинка/бинарники, секции, сноски,
+  `PruneUnusedBinaries`, `NormalizeForSave`); временный GUI-самотест — 87
+  проверок (команды блоков/секций, представление эпиграфов/сложных блоков,
+  авто-тест диалогов cite/epigraph/poem/table/image, сноска, нормализация
+  при сохранении, smoke на `roundtrip_all.fb2` и «Атомной базе.fb2»).
+- Ограничения M3: в редакторе cite/epigraph правятся абзацы/подзаголовки/
+  пустые строки и `text-author`, вложенные poem/table/cite показываются
+  сводкой и сохраняются как есть; в редакторе стихов не редактируются
+  эпиграфы и подзаголовок строфы (сохраняются); картинки — блочные `image`
+  (инлайн-картинки и обложка — через исходник XML); colspan/rowspan в
+  таблице сохраняются, но при изменении размера таблица выравнивается по
+  сетке; `pyfb2viewer.lpk` по-прежнему не включает GUI-модули редактора
+  (`fb2bookeditor`/`fb2blocklist`/`fb2blockeditors`) — они подключаются из
+  исходников (как в демо).
+
 Сборка тестов и демо (из корня репозитория):
 
 ```sh
@@ -231,10 +310,10 @@ lazbuild pas/demo/fb2bookeditor_app.lpi   # демо редактора (LCL + F
 | Файл | Назначение |
 |---|---|
 | `pas/fb2_structures.pas`, `fb2_parser.pas`, `fb2_writer.pas` | lossless покрытие FB2 (этап M0); вынести клонирование из `fb2_split_merge.pas` в общий модуль |
-| `pas/fb2_edit.pas` | `TFb2Document`: команды, inline-модель, undo/redo, валидация, `ToXml`/`ApplyXml`; сноски/id, картинки (без LCL) |
-| `pas/fb2bookeditor.pas` | GUI-каркас (M2): структура, режимы, предпросмотр, исходник, команды |
-| `pas/fb2blocklist.pas` | список блоков секции, рендер на `TCanvas`, in-place plain-редактор (B1), панель стилей (M2) |
-| `pas/fb2blockeditors.pas` | блоки-редакторы: таблица (`TStringGrid`), стихотворение, эпиграф/цитата, сноски, картинка (M3) |
+| `pas/fb2_edit.pas` | `TFb2Document`: команды, inline-модель, undo/redo, валидация, `ToXml`/`ApplyXml`; блоки/секции/контейнеры/сноски/картинки, пакетные транзакции, нормализация (без LCL) |
+| `pas/fb2bookeditor.pas` | GUI-редактор (M2–M3): структура и секции, режимы, блоки, предпросмотр, исходник, команды, диалоги блоков |
+| `pas/fb2blocklist.pas` | список блоков секции (включая эпиграфы), рендер на `TCanvas`, in-place plain-редактор (B1), панель стилей, сводки сложных блоков |
+| `pas/fb2blockeditors.pas` | блоки-редакторы: таблица (`TStringGrid`), стихотворение, эпиграф/цитата, картинка (M3); сноска — команда `InsertNoteLink` |
 | `pas/fb2metadatapanel.pas` | режим общего `Book` (`BindBook`, M2) |
 | `pas/fb2_html.pas`, `fb2viewer.pas` | рендер из AST, якоря блоков (опционально) |
 | `pas/tests/` | консольные тесты (FPC, без LCL): round-trip, `fb2_edit`, команды |
@@ -247,7 +326,7 @@ lazbuild pas/demo/fb2bookeditor_app.lpi   # демо редактора (LCL + F
 | **M0** | Аудит FB2 vs XSD, «книга-полигон»; дописать `fb2_writer`/`fb2_parser` до lossless: description — `src-title-info`, `publish-info`, `custom-info`, `output`, `keywords`, `src-lang`, `translators`, вложенные `sequence`, `history`, `publishers`, `src-url`, `src-ocr`, `home-page`/`email` у автора; атрибуты `xml:lang`/`id`/`style`/`type` у блоков; консольные тесты round-trip | книги сохраняются без потерь |
 | **M1** | `fb2_edit`: `TFb2Document`, inline-модель (текст ↔ стили), команды блоков/секций, сноски/id/картинки, undo/redo (снимки поддерева + объединение вводов), валидация | редактируемая модель + тесты |
 | **M2 (MVP-каркас) — выполнено** | GUI: структура, список блоков (B1: рендер + plain-редактор + стили по выделению), сохранение, предпросмотр всей книги, **исходник XML на SynEdit**, статус/заголовок, описание через `BindBook` | редактор абзацев/заголовков + XML-режим |
-| **M3 (MVP-полный)** | блоки `cite`/`epigraph`/`empty-line`/`image`; редакторы таблиц, стихов, сносок, картинок; `TFb2MetadataPanel` под общий `Book`; проверка/нормализация при сохранении | полный охват FB2 |
+| **M3 (MVP-полный) — выполнено** | блоки `cite`/`epigraph`/`empty-line`/`image`; редакторы таблиц, стихов, сносок, картинок; `TFb2MetadataPanel` под общий `Book` (M2); проверка/нормализация при сохранении; операции с блоками и секциями | полный охват FB2 (см. ограничения M3) |
 | **M4 (после MVP)** | поиск/замена, drag&drop, предпросмотр текущей секции/переход из превью к блоку, виртуализация огромных секций, создание книги с нуля, passthrough неизвестных элементов | развитие |
 
 ## Инварианты и правила модели
@@ -272,12 +351,12 @@ lazbuild pas/demo/fb2bookeditor_app.lpi   # демо редактора (LCL + F
 - Консольные тесты FPC (без LCL): round-trip на «полигоне» (все элементы,
   сравнение AST/канонического XML), команды `fb2_edit`, undo/redo, сноски,
   картинки, таблицы, стихи, автообёртка секций, валидатор.
-- GUI-тесты (временные, как для существующих демо): M2 — 57 проверок
-  (открытие книги, геометрия областей, выбор секции/блока, правка текста со
-  слиянием Undo, стиль по выделению, Undo/Redo, исходник XML с ошибкой и
-  отменой, предпросмотр, `BindBook`, smoke на `roundtrip_all.fb2` и «Атомной
-  базе.fb2»). В репозиторий временный проект не входит; в M3 добавить
-  проверки блок-редакторов, сохранения и перечитывания.
+- GUI-тесты (временные, как для существующих демо): M2 — 57 проверок;
+  M3 — 87 проверок (команды блоков/секций, эпиграфы и сложные блоки,
+  диалоги cite/epigraph/poem/table/image с авто-подтверждением, сноска,
+  нормализация при сохранении, smoke на `roundtrip_all.fb2` и «Атомной
+  базе.fb2»). В репозиторий временный проект не входит; в M4 —
+  поиск/замена, drag&drop, якоря предпросмотра.
 - Ручная проверка на большой книге (пример — «Атомная база.fb2» из локальных
   файлов; в репозиторий не коммитить).
 - Регрессия существующих компонентов/конвертеров (сборка `pyfb2viewer.lpk`,

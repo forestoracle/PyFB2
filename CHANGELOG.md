@@ -59,6 +59,34 @@
   (+13 на `ToXml`/`ApplyXml`); временный GUI-самотест — 57 проверок (включая
   smoke на `roundtrip_all.fb2` и «Атомной базе.fb2»). Документация —
   `doc/fb2_editor.md`, `pas/README_PASCAL.md`, `pas/demo/README.md`.
+- **Редактор FB2 — блоки-редакторы и полный охват (M3).** `fb2_edit.pas`:
+  пакетные транзакции `BeginBatch`/`CommitBatch`/`RollbackBatch`; команды
+  блоков (`AddBlock`, `DeleteBlock`, `MoveBlock`, `WrapBlockInCite`/
+  `UnwrapCite`), эпиграфы секций, контейнеры (`AddContainerBlock`,
+  `DeleteContainerItem`, `MoveContainerItem`, `SetContainerTextAuthors`),
+  стихи (`SetPoemTitle`, `SetPoemDate`, `SetStanzaVerses`), таблицы
+  (`SetTableSize`, `SetTableCellText`, `SetTableHeaderRow`), картинки
+  (`SetImageAttrs`, `AddImageFromFile` с base64 и типом по сигнатуре,
+  `UniqueId`, `PruneUnusedBinaries`), сноски (`InsertNoteLink`,
+  `FindNotesBody`), секции (`AddSection` с автообёрткой контента,
+  `DeleteSection`, `MoveSection`, `IndentSection`, `OutdentSection`),
+  `NormalizeForSave`. Новый `pas/fb2blockeditors.pas` — диалоги cite/epigraph
+  (элементы + авторы), poem (заголовок, строфы, строки, авторы, дата), table
+  (`TStringGrid`, размер, шапка), image (`href` из `<binary>`/импорт файла,
+  alt/title), работающие в пакетной транзакции. `fb2blocklist.pas`:
+  эпиграфы секции, виды сложных блоков и сводки, `OnEditComplex`,
+  `SelectedItem`/`IndexOfBlock`/`SelectBlockIndex`, `InsertNoteLink`, защита
+  `ShowSection` от раскладки устаревших видов после удаления/Undo.
+  `fb2bookeditor.pas`: панель команд блоков (`+Абз/+Подзаг/+Цитата/+Стихи/
+  +Табл/+Картинка/+Пустая/+Эпигр`, удалить, переместить, в цитату/развернуть,
+  сноска), кнопки секций в дереве (`+`, `−`, `↑`, `↓`, вложить/вынести),
+  открытие диалогов сложных блоков, нормализация и проверка при сохранении,
+  публичные команды блоков/секций. Демо `fb2bookeditor_app` дополнено
+  эпиграфом, стихотворением и таблицей. Тесты: `test_edit` — 190 проверок;
+  временный GUI-самотест — 87 проверок (включая диалоги с авто-подтверждением,
+  сноску, нормализацию и smoke на `roundtrip_all.fb2` и «Атомной базе.fb2»).
+  Документация — `doc/fb2_editor.md`, `pas/README_PASCAL.md`,
+  `pas/demo/README.md`.
 - **Редактор вложенности заголовков FB2 `TFb2HeadingEditor`**
   (`pas/fb2headingeditor.pas`, пакет `pyfb2viewer.lpk`, вкладка «FB2»):
   визуальный компонент на основе `TTreeView` для исправления перепутанной

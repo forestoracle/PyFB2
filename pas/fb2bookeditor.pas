@@ -20,11 +20,19 @@ uses
   { fb2_structures объявляет TAlign (выравнивание текста FB2), поэтому он
     подключается до Controls: иначе alLeft/alRight трактуются как FB2 TAlign. }
   Classes, SysUtils, fb2_structures, fb2_inline, fb2_edit, fb2blocklist,
-  fb2viewer, fb2metadatapanel,
+  fb2blockeditors, fb2viewer, fb2metadatapanel,
   Controls, Graphics, Forms, StdCtrls, ComCtrls, ExtCtrls, Dialogs, LCLType,
   LazUTF8, SynEdit, SynHighlighterXML;
 
 type
+  { Данные узла дерева структуры. }
+  TEditorTreeItem = class
+  public
+    Body: TBody;
+    Section: TSection; { nil — узел тела }
+    Path: string;      { '0', '0.1.2' — индексы тела и секций }
+  end;
+
   { Компонент-редактор книги FB2. }
   TFb2BookEditor = class(TCustomPanel)
   private
@@ -48,6 +56,9 @@ type
     FStructPanel: TPanel;
     FStructLabel: TLabel;
     FTree: TTreeView;
+    FStructButtons: TPanel;
+    FBtnSecAdd, FBtnSecDel, FBtnSecUp, FBtnSecDown, FBtnSecIndent,
+    FBtnSecOutdent: TButton;
     FSplitLeft: TSplitter;
     FCenterHost: TPanel;
     FPages: TPageControl;
@@ -56,6 +67,7 @@ type
     FBtnBold, FBtnItalic, FBtnStrike, FBtnCode, FBtnSub, FBtnSup,
     FBtnLink: TButton;
     FHintLabel: TLabel;
+    FBlockPanel: TPanel;
     FBlocks: TFb2BlockList;
     FSource: TSynEdit;
     FSynXML: TSynXMLSyn;
@@ -72,6 +84,8 @@ type
     procedure BuildRight;
     function NewButton(AParent: TWinControl; const ACaption: string;
       ALeft, ATop, AWidth: Integer): TButton;
+    function NewHintButton(AParent: TWinControl; const ACaption, AHint: string;
+      ALeft, ATop, AWidth: Integer; AHandler: TNotifyEvent): TButton;
 
     { --- дерево и блоки ---------------------------------------------- }
     procedure ClearTree;
@@ -122,8 +136,35 @@ type
     procedure LinkClick(Sender: TObject);
     procedure BlocksChanged(Sender: TObject);
     procedure BlocksStatus(Sender: TObject; const AText: UnicodeString);
+    procedure ComplexEditRequest(Sender: TObject; AItem: TFb2BlockItem);
     procedure DoUndo;
     procedure DoRedo;
+
+    { --- M3: обработчики кнопок --------------------------------------- }
+    procedure AddParagraphClick(Sender: TObject);
+    procedure AddSubtitleClick(Sender: TObject);
+    procedure AddCiteClick(Sender: TObject);
+    procedure AddPoemClick(Sender: TObject);
+    procedure AddTableClick(Sender: TObject);
+    procedure AddImageClick(Sender: TObject);
+    procedure AddEmptyLineClick(Sender: TObject);
+    procedure AddEpigraphClick(Sender: TObject);
+    procedure DeleteBlockClick(Sender: TObject);
+    procedure MoveBlockUpClick(Sender: TObject);
+    procedure MoveBlockDownClick(Sender: TObject);
+    procedure WrapCiteClick(Sender: TObject);
+    procedure UnwrapCiteClick(Sender: TObject);
+    procedure NoteClick(Sender: TObject);
+    procedure SectionAddClick(Sender: TObject);
+    procedure SectionDelClick(Sender: TObject);
+    procedure SectionUpClick(Sender: TObject);
+    procedure SectionDownClick(Sender: TObject);
+    procedure SectionIndentClick(Sender: TObject);
+    procedure SectionOutdentClick(Sender: TObject);
+    function CurrentTreeItem: TEditorTreeItem;
+    function CurrentSection: TSection;
+    function CurrentBody: TBody;
+    procedure RefreshBlocksAndSelect(ASection: TSection; ABlock: TFb2Object);
   public
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
@@ -142,6 +183,24 @@ type
     procedure RefreshPreview;
     { Спросить подтверждение, если есть несохранённые правки. }
     function ConfirmDiscard: Boolean;
+
+    { --- M3: команды блоков и секций (доступны коду и тестам) --------- }
+    { Добавить блок в выбранную секцию: p, subtitle, empty-line, cite,
+      poem, table, image, epigraph. Возвращает созданный объект или nil. }
+    function AddBlock(const AKind: string): TFb2Object;
+    function DeleteSelectedBlock: Boolean;
+    function MoveSelectedBlock(ADelta: Integer): Boolean;
+    function WrapSelectedInCite: Boolean;
+    function UnwrapSelectedCite: Boolean;
+    function InsertNoteForSelection(const ANoteText: UnicodeString): Boolean;
+    function EditComplexBlock(AItem: TFb2BlockItem): Boolean;
+    { Выбрать узел секции в дереве (и показать её блоки). }
+    function SelectSection(ASection: TSection): Boolean;
+    function AddSectionToSelected: TSection;
+    function DeleteSelectedSection: Boolean;
+    function MoveSelectedSection(ADelta: Integer): Boolean;
+    function IndentSelectedSection: Boolean;
+    function OutdentSelectedSection: Boolean;
 
     property Document: TFb2Document read FDoc;
     property Blocks: TFb2BlockList read FBlocks;
@@ -162,21 +221,31 @@ implementation
 
 { ===================== Помощники ===================== }
 
-type
-  { Данные узла дерева структуры. }
-  TEditorTreeItem = class
-  public
-    Body: TBody;
-    Section: TSection; { nil — узел тела }
-    Path: string;      { '0', '0.1.2' — индексы тела и секций }
-  end;
-
 function NodeTreeItem(Node: TTreeNode): TEditorTreeItem;
 begin
   if (Node <> nil) and (Node.Data <> nil) then
     Result := TEditorTreeItem(Node.Data)
   else
     Result := nil;
+end;
+
+function SectionContainingBlock(Sec: TSection; Block: TFb2Object): TSection;
+var
+  I: Integer;
+  R: TSection;
+begin
+  Result := nil;
+  if (Sec = nil) or (Block = nil) then
+    Exit;
+  if Sec.Content.IndexOf(Block) >= 0 then
+    Exit(Sec);
+  for I := 0 to Sec.Sections.Count - 1 do
+    if Sec.Sections[I] is TSection then
+    begin
+      R := SectionContainingBlock(TSection(Sec.Sections[I]), Block);
+      if R <> nil then
+        Exit(R);
+    end;
 end;
 
 function SectionTitleText(Section: TSection): UnicodeString;
@@ -288,6 +357,16 @@ begin
   Result.AutoSize := False;
 end;
 
+function TFb2BookEditor.NewHintButton(AParent: TWinControl;
+  const ACaption, AHint: string; ALeft, ATop, AWidth: Integer;
+  AHandler: TNotifyEvent): TButton;
+begin
+  Result := NewButton(AParent, ACaption, ALeft, ATop, AWidth);
+  Result.Hint := AHint;
+  Result.ShowHint := True;
+  Result.OnClick := AHandler;
+end;
+
 procedure TFb2BookEditor.BuildUi;
 begin
   BuildTopPanel;
@@ -341,7 +420,7 @@ procedure TFb2BookEditor.BuildLeft;
 begin
   FStructPanel := TPanel.Create(Self);
   FStructPanel.Parent := Self;
-  FStructPanel.Width := 240;
+  FStructPanel.Width := 220;
   FStructPanel.Align := alLeft;
   FStructPanel.BevelOuter := bvNone;
   FStructPanel.Caption := '';
@@ -354,6 +433,19 @@ begin
   FStructLabel.Caption := ' Структура книги';
   FStructLabel.Font.Style := [fsBold];
   FStructLabel.Layout := tlCenter;
+
+  FStructButtons := TPanel.Create(Self);
+  FStructButtons.Parent := FStructPanel;
+  FStructButtons.Align := alBottom;
+  FStructButtons.Height := 34;
+  FStructButtons.BevelOuter := bvNone;
+  FStructButtons.Caption := '';
+  FBtnSecAdd := NewHintButton(FStructButtons, '+', 'Добавить секцию', 4, 3, 30, @SectionAddClick);
+  FBtnSecDel := NewHintButton(FStructButtons, '−', 'Удалить выбранную секцию', 38, 3, 30, @SectionDelClick);
+  FBtnSecUp := NewHintButton(FStructButtons, '↑', 'Секцию выше', 72, 3, 30, @SectionUpClick);
+  FBtnSecDown := NewHintButton(FStructButtons, '↓', 'Секцию ниже', 106, 3, 30, @SectionDownClick);
+  FBtnSecIndent := NewHintButton(FStructButtons, '→', 'Вложить в предыдущую секцию', 140, 3, 34, @SectionIndentClick);
+  FBtnSecOutdent := NewHintButton(FStructButtons, '←', 'Вынести из родительской секции', 178, 3, 34, @SectionOutdentClick);
 
   FTree := TTreeView.Create(Self);
   FTree.Parent := FStructPanel;
@@ -469,11 +561,37 @@ begin
   FHintLabel.Caption := 'Двойной клик — правка блока; выделите текст и нажмите стиль';
   FHintLabel.Font.Color := clGray;
 
+  { Панель операций с блоками (M3): добавление, удаление, перемещение,
+    обёртка/развёртка cite, сноска. }
+  FBlockPanel := TPanel.Create(Self);
+  FBlockPanel.Parent := FTabBlocks;
+  FBlockPanel.Align := alTop;
+  FBlockPanel.Height := 62;
+  FBlockPanel.BevelOuter := bvNone;
+  FBlockPanel.Caption := '';
+
+  NewHintButton(FBlockPanel, '+Абз', 'Добавить абзац', 4, 3, 46, @AddParagraphClick);
+  NewHintButton(FBlockPanel, '+Подзаг', 'Добавить подзаголовок', 54, 3, 64, @AddSubtitleClick);
+  NewHintButton(FBlockPanel, '+Цитата', 'Добавить цитату', 122, 3, 64, @AddCiteClick);
+  NewHintButton(FBlockPanel, '+Стихи', 'Добавить стихотворение', 190, 3, 54, @AddPoemClick);
+  NewHintButton(FBlockPanel, '+Табл', 'Добавить таблицу', 248, 3, 50, @AddTableClick);
+  NewHintButton(FBlockPanel, '+Картинка', 'Добавить картинку', 302, 3, 72, @AddImageClick);
+  NewHintButton(FBlockPanel, '+Пустая', 'Добавить пустую строку', 378, 3, 58, @AddEmptyLineClick);
+  NewHintButton(FBlockPanel, '+Эпигр', 'Добавить эпиграф секции', 440, 3, 60, @AddEpigraphClick);
+
+  NewHintButton(FBlockPanel, 'Удалить', 'Удалить выбранный блок', 4, 33, 64, @DeleteBlockClick);
+  NewHintButton(FBlockPanel, '↑', 'Переместить блок выше', 72, 33, 28, @MoveBlockUpClick);
+  NewHintButton(FBlockPanel, '↓', 'Переместить блок ниже', 104, 33, 28, @MoveBlockDownClick);
+  NewHintButton(FBlockPanel, 'В цитату', 'Обернуть блок в цитату', 136, 33, 74, @WrapCiteClick);
+  NewHintButton(FBlockPanel, 'Развернуть', 'Развернуть цитату в блоки секции', 214, 33, 84, @UnwrapCiteClick);
+  NewHintButton(FBlockPanel, 'Сноска…', 'Сделать из выделения ссылку-сноску с примечанием', 302, 33, 76, @NoteClick);
+
   FBlocks := TFb2BlockList.Create(Self);
   FBlocks.Parent := FTabBlocks;
   FBlocks.Align := alClient;
   FBlocks.OnChanged := @BlocksChanged;
   FBlocks.OnStatus := @BlocksStatus;
+  FBlocks.OnEditComplex := @ComplexEditRequest;
 
   { --- вкладка «Исходник XML» ------------------------------------ }
   FTabSource := TTabSheet.Create(FPages);
@@ -943,7 +1061,10 @@ end;
 
 function TFb2BookEditor.SaveBook(const AFileName: TFileName = ''): Boolean;
 var
-  Target: UnicodeString;
+  Target, Msg: UnicodeString;
+  Path: string;
+  Fixed, IssueCount: Integer;
+  Issues: TTextList;
 begin
   Result := False;
   if (FDoc = nil) or (FDoc.Book = nil) then
@@ -951,7 +1072,20 @@ begin
     SetInfo('Нет загруженной книги');
     Exit;
   end;
+  { Нормализация перед сохранением: контент смешанных секций — в
+    анонимную подсекцию (иначе writer обернёт его при записи). }
+  Path := SelectedPath;
+  FPendingPath := Path;
+  FStructureDirty := True;
+  Fixed := 0;
   try
+    Fixed := FDoc.NormalizeForSave;
+    if FStructureDirty then
+    begin
+      { Изменений не было — событие не пришло, сбрасываем флаги. }
+      FStructureDirty := False;
+      FPendingPath := '';
+    end;
     if AFileName <> '' then
       Target := UTF8ToString(AFileName)
     else
@@ -965,7 +1099,19 @@ begin
       FDoc.SaveToFile(Target)
     else
       FDoc.SaveToFile;
-    SetInfo('Сохранено: ' + Target);
+    Issues := TTextList.Create;
+    try
+      ValidateBook(FDoc.Book, Issues);
+      IssueCount := Issues.Count;
+    finally
+      Issues.Free;
+    end;
+    Msg := 'Сохранено: ' + Target;
+    if Fixed > 0 then
+      Msg := Msg + ' (обёрнуто смешанных секций: ' + IntToStr(Fixed) + ')';
+    if IssueCount > 0 then
+      Msg := Msg + '; замечаний: ' + IntToStr(IssueCount);
+    SetInfo(Msg);
     Result := True;
   except
     on E: Exception do
@@ -1367,5 +1513,763 @@ procedure TFb2BookEditor.BlocksStatus(Sender: TObject;
 begin
   SetInfo(AText);
 end;
+
+{ ===================== M3: блоки, секции, диалоги ===================== }
+
+function TFb2BookEditor.CurrentTreeItem: TEditorTreeItem;
+begin
+  Result := NodeTreeItem(FTree.Selected);
+end;
+
+function TFb2BookEditor.CurrentSection: TSection;
+var
+  Item: TEditorTreeItem;
+  Child: TTreeNode;
+begin
+  Result := nil;
+  Item := CurrentTreeItem;
+  if Item = nil then
+    Exit;
+  if Item.Section <> nil then
+    Exit(Item.Section);
+  if FTree.Selected = nil then
+    Exit;
+  Child := FTree.Selected.GetFirstChild;
+  while Child <> nil do
+  begin
+    Item := NodeTreeItem(Child);
+    if (Item <> nil) and (Item.Section <> nil) then
+      Exit(Item.Section);
+    Child := Child.GetNextSibling;
+  end;
+end;
+
+function TFb2BookEditor.CurrentBody: TBody;
+var
+  Item: TEditorTreeItem;
+begin
+  Result := nil;
+  Item := CurrentTreeItem;
+  if Item <> nil then
+    Result := Item.Body;
+end;
+
+procedure TFb2BookEditor.RefreshBlocksAndSelect(ASection: TSection;
+  ABlock: TFb2Object);
+var
+  Idx: Integer;
+begin
+  if ASection = nil then
+    Exit;
+  FBlocks.ShowSection(ASection);
+  if ABlock <> nil then
+  begin
+    Idx := FBlocks.IndexOfBlock(ABlock);
+    if Idx >= 0 then
+      FBlocks.SelectBlockIndex(Idx);
+  end;
+  SchedulePreview;
+  UpdateActions;
+  UpdateStatus;
+end;
+
+function TFb2BookEditor.AddBlock(const AKind: string): TFb2Object;
+var
+  Sec: TSection;
+  Item: TFb2BlockItem;
+  AfterBlock, NewObj: TFb2Object;
+  C: TCite;
+  P: TPoem;
+  St: TStanza;
+  T: TTable;
+  Row: TTableRow;
+  Ep: TEpigraph;
+  Bin: TBinary;
+  Idx: Integer;
+  Wrapped: Boolean;
+  TargetSec: TSection;
+  Path: string;
+begin
+  Result := nil;
+  if (FDoc = nil) or (FDoc.Book = nil) then
+    Exit;
+  Sec := CurrentSection;
+  if Sec = nil then
+    Exit;
+  if AKind = 'epigraph' then
+  begin
+    Ep := FDoc.AddEpigraph(Sec);
+    if Ep = nil then
+      Exit;
+    RefreshBlocksAndSelect(Sec, Ep);
+    SetInfo('Эпиграф добавлен');
+    Exit(Ep);
+  end;
+  Item := FBlocks.SelectedItem;
+  AfterBlock := nil;
+  if (Item <> nil) and (Item.Block <> nil) and
+     (Item.Kind in [fbkParagraph, fbkSubtitle, fbkEmptyLine, fbkCite,
+       fbkPoem, fbkTable, fbkImage]) and
+     (Sec.Content.IndexOf(Item.Block) >= 0) then
+    AfterBlock := Item.Block;
+  if AKind = 'p' then
+    NewObj := TParagraph.Create
+  else if AKind = 'subtitle' then
+    NewObj := TSubtitle.Create
+  else if AKind = 'empty-line' then
+    NewObj := TEmptyLine.Create
+  else if AKind = 'cite' then
+  begin
+    C := TCite.Create;
+    C.Items.Add(TParagraph.Create);
+    NewObj := C;
+  end
+  else if AKind = 'poem' then
+  begin
+    P := TPoem.Create;
+    St := TStanza.Create;
+    St.Verses.Add(TParagraph.Create);
+    P.Items.Add(St);
+    NewObj := P;
+  end
+  else if AKind = 'table' then
+  begin
+    T := TTable.Create;
+    Row := TTableRow.Create;
+    Row.Cells.Add(TTableCell.Create('td'));
+    T.Rows.Add(Row);
+    NewObj := T;
+  end
+  else if AKind = 'image' then
+  begin
+    NewObj := fb2_structures.TImage.Create;
+    if (FDoc.Book.Binaries.Count > 0) and
+       (FDoc.Book.Binaries[0] is TBinary) then
+    begin
+      Bin := TBinary(FDoc.Book.Binaries[0]);
+      fb2_structures.TImage(NewObj).Href := '#' + Bin.Id;
+    end;
+  end;
+  if NewObj = nil then
+    Exit;
+  Wrapped := Sec.Sections.Count > 0;
+  if Wrapped then
+  begin
+    Path := SelectedPath;
+    FPendingPath := Path;
+    FStructureDirty := True;
+  end;
+  if not FDoc.AddBlock(Sec, NewObj, AfterBlock) then
+  begin
+    if Wrapped then
+    begin
+      FStructureDirty := False;
+      FPendingPath := '';
+    end;
+    FreeAndNil(NewObj);
+    Exit;
+  end;
+  Result := NewObj;
+  if Wrapped then
+  begin
+    if FStructureDirty then
+    begin
+      FStructureDirty := False;
+      RebuildTree;
+    end;
+    TargetSec := SectionContainingBlock(Sec, NewObj);
+    if TargetSec = nil then
+      TargetSec := Sec;
+    if TargetSec <> Sec then
+      SelectSection(TargetSec)
+    else
+      RefreshBlocksAndSelect(Sec, NewObj);
+  end
+  else
+    RefreshBlocksAndSelect(Sec, NewObj);
+  if AKind = 'p' then
+  begin
+    Idx := FBlocks.IndexOfBlock(NewObj);
+    if Idx >= 0 then
+      FBlocks.EditBlock(Idx);
+  end;
+  SetInfo('Блок добавлен');
+end;
+
+function TFb2BookEditor.DeleteSelectedBlock: Boolean;
+var
+  Item: TFb2BlockItem;
+  Sec: TSection;
+begin
+  Result := False;
+  if (FDoc = nil) or (FDoc.Book = nil) then
+    Exit;
+  Sec := CurrentSection;
+  Item := FBlocks.SelectedItem;
+  if (Sec = nil) or (Item = nil) then
+    Exit;
+  if Item.Kind = fbkTitle then
+  begin
+    SetInfo('Заголовок секции не удаляется');
+    Exit;
+  end;
+  if Item.Kind = fbkEpigraph then
+    Result := FDoc.DeleteEpigraph(Sec, TEpigraph(Item.Block))
+  else if Item.Block <> nil then
+    Result := FDoc.DeleteBlock(Sec, Item.Block);
+  if Result then
+  begin
+    RefreshBlocksAndSelect(Sec, nil);
+    SetInfo('Блок удалён');
+  end;
+end;
+
+function TFb2BookEditor.MoveSelectedBlock(ADelta: Integer): Boolean;
+var
+  Item: TFb2BlockItem;
+  Sec: TSection;
+begin
+  Result := False;
+  if (FDoc = nil) or (FDoc.Book = nil) or (ADelta = 0) then
+    Exit;
+  Sec := CurrentSection;
+  Item := FBlocks.SelectedItem;
+  if (Sec = nil) or (Item = nil) or (Item.Kind = fbkTitle) then
+    Exit;
+  if Item.Kind = fbkEpigraph then
+    Result := FDoc.MoveEpigraph(Sec, TEpigraph(Item.Block), ADelta)
+  else if Item.Block <> nil then
+    Result := FDoc.MoveBlock(Sec, Item.Block, ADelta);
+  if Result then
+  begin
+    RefreshBlocksAndSelect(Sec, Item.Block);
+    SetInfo('Блок перемещён');
+  end;
+end;
+
+function TFb2BookEditor.WrapSelectedInCite: Boolean;
+var
+  Item: TFb2BlockItem;
+  Sec: TSection;
+  Cite: TCite;
+begin
+  Result := False;
+  if (FDoc = nil) or (FDoc.Book = nil) then
+    Exit;
+  Sec := CurrentSection;
+  Item := FBlocks.SelectedItem;
+  if (Sec = nil) or (Item = nil) or (Item.Block = nil) then
+    Exit;
+  Cite := FDoc.WrapBlockInCite(Sec, Item.Block);
+  if Cite = nil then
+  begin
+    SetInfo('Этот блок нельзя обернуть в цитату');
+    Exit;
+  end;
+  RefreshBlocksAndSelect(Sec, Cite);
+  SetInfo('Блок обёрнут в цитату');
+  Result := True;
+end;
+
+function TFb2BookEditor.UnwrapSelectedCite: Boolean;
+var
+  Item: TFb2BlockItem;
+  Sec: TSection;
+begin
+  Result := False;
+  if (FDoc = nil) or (FDoc.Book = nil) then
+    Exit;
+  Sec := CurrentSection;
+  Item := FBlocks.SelectedItem;
+  if (Sec = nil) or (Item = nil) or not (Item.Block is TCite) then
+  begin
+    SetInfo('Выберите цитату для развёртки');
+    Exit;
+  end;
+  Result := FDoc.UnwrapCite(Sec, TCite(Item.Block));
+  if Result then
+  begin
+    RefreshBlocksAndSelect(Sec, nil);
+    SetInfo('Цитата развёрнута');
+  end;
+end;
+
+function TFb2BookEditor.InsertNoteForSelection(
+  const ANoteText: UnicodeString): Boolean;
+var
+  NoteId: UnicodeString;
+  Path: string;
+begin
+  Result := False;
+  if (FDoc = nil) or (FDoc.Book = nil) then
+    Exit;
+  Path := SelectedPath;
+  FPendingPath := Path;
+  FStructureDirty := True;
+  try
+    Result := FBlocks.InsertNoteLink(ANoteText, NoteId);
+  except
+    FStructureDirty := False;
+    raise;
+  end;
+  if not Result then
+  begin
+    FStructureDirty := False;
+    FPendingPath := '';
+    Exit;
+  end;
+  SetInfo('Сноска добавлена: #' + NoteId);
+  UpdateActions;
+  UpdateStatus;
+end;
+
+function TFb2BookEditor.EditComplexBlock(AItem: TFb2BlockItem): Boolean;
+var
+  Ok: Boolean;
+  Sec: TSection;
+  Path: string;
+  Block: TFb2Object;
+  Kind: TFb2BlockKind;
+  Idx: Integer;
+begin
+  Result := False;
+  if (AItem = nil) or (FDoc = nil) or (FDoc.Book = nil) then
+    Exit;
+  Kind := AItem.Kind;
+  if not (Kind in [fbkEpigraph, fbkCite, fbkPoem, fbkTable, fbkImage]) then
+    Exit;
+  Sec := AItem.Section;
+  Block := AItem.Block;
+  Path := SelectedPath;
+  FDoc.BeginBatch;
+  Ok := False;
+  try
+    try
+      case Kind of
+        fbkEpigraph, fbkCite:
+          Ok := EditContainerBlock(FDoc, Block);
+        fbkPoem:
+          if Block is TPoem then
+            Ok := EditPoemBlock(FDoc, TPoem(Block));
+        fbkTable:
+          if Block is TTable then
+            Ok := EditTableBlock(FDoc, TTable(Block));
+        fbkImage:
+          if Block is fb2_structures.TImage then
+            Ok := EditImageBlock(FDoc, fb2_structures.TImage(Block));
+      end;
+    except
+      on E: Exception do
+      begin
+        FBlocks.ShowSection(nil);
+        FPendingPath := Path;
+        FStructureDirty := True;
+        FDoc.RollbackBatch;
+        if FStructureDirty then
+        begin
+          FStructureDirty := False;
+          RebuildTree;
+        end;
+        SetInfo('Ошибка редактора блока: ' + E.Message);
+        UpdateActions;
+        UpdateStatus;
+        Exit(False);
+      end;
+    end;
+    if Ok then
+    begin
+      FDoc.CommitBatch;
+      if Sec <> nil then
+      begin
+        FBlocks.ShowSection(Sec);
+        if Block <> nil then
+        begin
+          Idx := FBlocks.IndexOfBlock(Block);
+          if Idx >= 0 then
+            FBlocks.SelectBlockIndex(Idx);
+        end;
+      end;
+      SetInfo('Блок изменён');
+    end
+    else
+    begin
+      { Откат заменяет книгу снимком — сначала убрать виды блоков. }
+      FBlocks.ShowSection(nil);
+      FPendingPath := Path;
+      FStructureDirty := True;
+      FDoc.RollbackBatch;
+      if FStructureDirty then
+      begin
+        FStructureDirty := False;
+        RebuildTree;
+      end;
+      SetInfo('Изменения блока отменены');
+    end;
+  finally
+    UpdateActions;
+    UpdateStatus;
+    SchedulePreview;
+  end;
+  Result := Ok;
+end;
+
+procedure TFb2BookEditor.ComplexEditRequest(Sender: TObject;
+  AItem: TFb2BlockItem);
+begin
+  EditComplexBlock(AItem);
+end;
+
+procedure TFb2BookEditor.AddParagraphClick(Sender: TObject);
+begin
+  AddBlock('p');
+end;
+
+procedure TFb2BookEditor.AddSubtitleClick(Sender: TObject);
+begin
+  AddBlock('subtitle');
+end;
+
+procedure TFb2BookEditor.AddCiteClick(Sender: TObject);
+begin
+  AddBlock('cite');
+end;
+
+procedure TFb2BookEditor.AddPoemClick(Sender: TObject);
+begin
+  AddBlock('poem');
+end;
+
+procedure TFb2BookEditor.AddTableClick(Sender: TObject);
+begin
+  AddBlock('table');
+end;
+
+procedure TFb2BookEditor.AddImageClick(Sender: TObject);
+begin
+  AddBlock('image');
+end;
+
+procedure TFb2BookEditor.AddEmptyLineClick(Sender: TObject);
+begin
+  AddBlock('empty-line');
+end;
+
+procedure TFb2BookEditor.AddEpigraphClick(Sender: TObject);
+begin
+  AddBlock('epigraph');
+end;
+
+procedure TFb2BookEditor.DeleteBlockClick(Sender: TObject);
+begin
+  DeleteSelectedBlock;
+end;
+
+procedure TFb2BookEditor.MoveBlockUpClick(Sender: TObject);
+begin
+  MoveSelectedBlock(-1);
+end;
+
+procedure TFb2BookEditor.MoveBlockDownClick(Sender: TObject);
+begin
+  MoveSelectedBlock(1);
+end;
+
+procedure TFb2BookEditor.WrapCiteClick(Sender: TObject);
+begin
+  WrapSelectedInCite;
+end;
+
+procedure TFb2BookEditor.UnwrapCiteClick(Sender: TObject);
+begin
+  UnwrapSelectedCite;
+end;
+
+procedure TFb2BookEditor.NoteClick(Sender: TObject);
+var
+  NoteText: string;
+begin
+  if (FBlocks = nil) or not FBlocks.Editing then
+  begin
+    SetInfo('Сначала откройте блок на правку (двойной клик) и выделите текст');
+    Exit;
+  end;
+  NoteText := '';
+  if not InputQuery('Сноска', 'Текст примечания:', NoteText) then
+    Exit;
+  if Trim(NoteText) = '' then
+    Exit;
+  InsertNoteForSelection(UTF8ToString(NoteText));
+end;
+
+function TFb2BookEditor.SelectSection(ASection: TSection): Boolean;
+var
+  I: Integer;
+  Target, Anc: TTreeNode;
+  Item: TEditorTreeItem;
+begin
+  Result := False;
+  if (FTree = nil) or (ASection = nil) then
+    Exit;
+  for I := 0 to FTree.Items.Count - 1 do
+  begin
+    Item := NodeTreeItem(FTree.Items[I]);
+    if (Item <> nil) and (Item.Section = ASection) then
+    begin
+      Target := FTree.Items[I];
+      Anc := Target.Parent;
+      while Anc <> nil do
+      begin
+        Anc.Expand(False);
+        Anc := Anc.Parent;
+      end;
+      FTreeUpdating := True;
+      try
+        Target.Selected := True;
+      finally
+        FTreeUpdating := False;
+      end;
+      ShowTreeNode(Target);
+      UpdateStatus;
+      Exit(True);
+    end;
+  end;
+end;
+
+function TFb2BookEditor.AddSectionToSelected: TSection;
+var
+  Item: TEditorTreeItem;
+  Body: TBody;
+  ParentSec: TSection;
+  Path: string;
+begin
+  Result := nil;
+  if (FDoc = nil) or (FDoc.Book = nil) then
+    Exit;
+  Item := CurrentTreeItem;
+  if Item = nil then
+    Exit;
+  Body := Item.Body;
+  if Body = nil then
+    Exit;
+  if Item.Section <> nil then
+    ParentSec := Item.Section
+  else
+    ParentSec := nil;
+  Path := SelectedPath;
+  FPendingPath := Path;
+  FStructureDirty := True;
+  try
+    Result := FDoc.AddSection(Body, ParentSec);
+  except
+    FStructureDirty := False;
+    FPendingPath := '';
+    raise;
+  end;
+  if Result = nil then
+  begin
+    FStructureDirty := False;
+    FPendingPath := '';
+    Exit;
+  end;
+  SelectSection(Result);
+  SetInfo('Секция добавлена');
+  UpdateActions;
+  UpdateStatus;
+  SchedulePreview;
+end;
+
+function TFb2BookEditor.DeleteSelectedSection: Boolean;
+var
+  Item: TEditorTreeItem;
+  Body: TBody;
+  Sec: TSection;
+  Path: string;
+begin
+  Result := False;
+  if (FDoc = nil) or (FDoc.Book = nil) then
+    Exit;
+  Item := CurrentTreeItem;
+  if (Item = nil) or (Item.Section = nil) then
+  begin
+    SetInfo('Выберите секцию для удаления');
+    Exit;
+  end;
+  Body := Item.Body;
+  Sec := Item.Section;
+  if Body = nil then
+    Exit;
+  Path := SelectedPath;
+  FPendingPath := Path;
+  FStructureDirty := True;
+  try
+    Result := FDoc.DeleteSection(Body, Sec);
+  except
+    FStructureDirty := False;
+    FPendingPath := '';
+    raise;
+  end;
+  if not Result then
+  begin
+    FStructureDirty := False;
+    FPendingPath := '';
+    SetInfo('Секцию удалить нельзя (единственная в теле?)');
+    Exit;
+  end;
+  SetInfo('Секция удалена');
+  UpdateActions;
+  UpdateStatus;
+  SchedulePreview;
+end;
+
+function TFb2BookEditor.MoveSelectedSection(ADelta: Integer): Boolean;
+var
+  Item: TEditorTreeItem;
+  Body: TBody;
+  Sec: TSection;
+begin
+  Result := False;
+  if (FDoc = nil) or (FDoc.Book = nil) or (ADelta = 0) then
+    Exit;
+  Item := CurrentTreeItem;
+  if (Item = nil) or (Item.Section = nil) then
+  begin
+    SetInfo('Выберите секцию');
+    Exit;
+  end;
+  Body := Item.Body;
+  Sec := Item.Section;
+  if Body = nil then
+    Exit;
+  FPendingPath := '';
+  FStructureDirty := True;
+  try
+    Result := FDoc.MoveSection(Body, Sec, ADelta);
+  except
+    FStructureDirty := False;
+    raise;
+  end;
+  if not Result then
+  begin
+    FStructureDirty := False;
+    Exit;
+  end;
+  SelectSection(Sec);
+  SetInfo('Секция перемещена');
+  UpdateActions;
+  UpdateStatus;
+  SchedulePreview;
+end;
+
+function TFb2BookEditor.IndentSelectedSection: Boolean;
+var
+  Item: TEditorTreeItem;
+  Body: TBody;
+  Sec: TSection;
+begin
+  Result := False;
+  if (FDoc = nil) or (FDoc.Book = nil) then
+    Exit;
+  Item := CurrentTreeItem;
+  if (Item = nil) or (Item.Section = nil) then
+  begin
+    SetInfo('Выберите секцию');
+    Exit;
+  end;
+  Body := Item.Body;
+  Sec := Item.Section;
+  if Body = nil then
+    Exit;
+  FPendingPath := '';
+  FStructureDirty := True;
+  try
+    Result := FDoc.IndentSection(Body, Sec);
+  except
+    FStructureDirty := False;
+    raise;
+  end;
+  if not Result then
+  begin
+    FStructureDirty := False;
+    SetInfo('Вложить нельзя: нужна предыдущая секция того же уровня');
+    Exit;
+  end;
+  SelectSection(Sec);
+  SetInfo('Секция вложена');
+  UpdateActions;
+  UpdateStatus;
+  SchedulePreview;
+end;
+
+function TFb2BookEditor.OutdentSelectedSection: Boolean;
+var
+  Item: TEditorTreeItem;
+  Body: TBody;
+  Sec: TSection;
+begin
+  Result := False;
+  if (FDoc = nil) or (FDoc.Book = nil) then
+    Exit;
+  Item := CurrentTreeItem;
+  if (Item = nil) or (Item.Section = nil) then
+  begin
+    SetInfo('Выберите секцию');
+    Exit;
+  end;
+  Body := Item.Body;
+  Sec := Item.Section;
+  if Body = nil then
+    Exit;
+  FPendingPath := '';
+  FStructureDirty := True;
+  try
+    Result := FDoc.OutdentSection(Body, Sec);
+  except
+    FStructureDirty := False;
+    raise;
+  end;
+  if not Result then
+  begin
+    FStructureDirty := False;
+    SetInfo('Вынести нельзя: секция верхнего уровня');
+    Exit;
+  end;
+  SelectSection(Sec);
+  SetInfo('Секция вынесена');
+  UpdateActions;
+  UpdateStatus;
+  SchedulePreview;
+end;
+
+procedure TFb2BookEditor.SectionAddClick(Sender: TObject);
+begin
+  AddSectionToSelected;
+end;
+
+procedure TFb2BookEditor.SectionDelClick(Sender: TObject);
+begin
+  DeleteSelectedSection;
+end;
+
+procedure TFb2BookEditor.SectionUpClick(Sender: TObject);
+begin
+  MoveSelectedSection(-1);
+end;
+
+procedure TFb2BookEditor.SectionDownClick(Sender: TObject);
+begin
+  MoveSelectedSection(1);
+end;
+
+procedure TFb2BookEditor.SectionIndentClick(Sender: TObject);
+begin
+  IndentSelectedSection;
+end;
+
+procedure TFb2BookEditor.SectionOutdentClick(Sender: TObject);
+begin
+  OutdentSelectedSection;
+end;
+
+end.
 
 end.

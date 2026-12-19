@@ -19,7 +19,8 @@ uses
   fb2_structures, fb2_inline, fb2_edit;
 
 type
-  TFb2BlockKind = (fbkTitle, fbkParagraph, fbkSubtitle, fbkOther);
+  TFb2BlockKind = (fbkTitle, fbkEpigraph, fbkParagraph, fbkSubtitle,
+    fbkEmptyLine, fbkCite, fbkPoem, fbkTable, fbkImage, fbkOther);
   TFb2BlockList = class;
 
   { Один элемент списка блоков секции. }
@@ -59,6 +60,8 @@ type
 
   TFb2BlockStatusEvent = procedure(Sender: TObject;
     const AText: UnicodeString) of object;
+  TFb2BlockComplexEvent = procedure(Sender: TObject;
+    AItem: TFb2BlockItem) of object;
 
   { Прокручиваемый список блоков выбранной секции. }
   TFb2BlockList = class(TScrollBox)
@@ -79,6 +82,7 @@ type
     FMeasure: TBitmap;
     FOnChanged: TNotifyEvent;
     FOnStatus: TFb2BlockStatusEvent;
+    FOnEditComplex: TFb2BlockComplexEvent;
     procedure ClearItems;
     procedure BuildItems;
     procedure BuildViews;
@@ -110,12 +114,19 @@ type
     function BlockCount: Integer;
     function BlockItem(AIndex: Integer): TFb2BlockItem;
     function BlockView(AIndex: Integer): TFb2BlockView;
+    function SelectedItem: TFb2BlockItem;
+    function IndexOfBlock(ABlock: TFb2Object): Integer;
+    procedure SelectBlockIndex(AIndex: Integer);
     procedure EditBlock(AIndex: Integer);
+    function InsertNoteLink(const ANoteText: UnicodeString;
+      out ANoteId: UnicodeString): Boolean;
     property Section: TSection read FSection;
     property Document: TFb2Document read FDoc write SetDocument;
     property SelectedIndex: Integer read FSelected;
     property OnChanged: TNotifyEvent read FOnChanged write FOnChanged;
     property OnStatus: TFb2BlockStatusEvent read FOnStatus write FOnStatus;
+    property OnEditComplex: TFb2BlockComplexEvent read FOnEditComplex
+      write FOnEditComplex;
   end;
 
 implementation
@@ -270,12 +281,10 @@ end;
 
 function TFb2BlockItem.DisplayText: UnicodeString;
 begin
-  if Kind = fbkOther then
+  if InlineNodes = nil then
     Result := Caption
-  else if InlineNodes <> nil then
-    Result := InlineText(InlineNodes)
   else
-    Result := Caption;
+    Result := InlineText(InlineNodes);
 end;
 
 { ===================== TFb2BlockView ===================== }
@@ -298,7 +307,7 @@ begin
             Font.Size := Font.Size + 2;
         end;
       fbkSubtitle: Font.Style := [fsBold];
-      fbkOther:
+      fbkOther, fbkEpigraph, fbkCite, fbkPoem, fbkTable, fbkImage:
         begin
           Font.Style := [fsItalic];
           Font.Color := clGray;
@@ -355,8 +364,8 @@ begin
   if FItem = nil then
     Exit;
   SetLength(Runs, 0);
-  if FItem.Kind = fbkOther then
-    AppendRenderRun(Runs, FItem.Caption, [])
+  if FItem.InlineNodes = nil then
+    AppendRenderRun(Runs, FItem.DisplayText, [])
   else
     CollectRenderRuns(FItem.InlineNodes, [], Runs);
   C := FList.MeasureCanvas;
@@ -415,8 +424,8 @@ begin
   if FItem = nil then
     Exit;
   SetLength(Runs, 0);
-  if FItem.Kind = fbkOther then
-    AppendRenderRun(Runs, FItem.Caption, [])
+  if FItem.InlineNodes = nil then
+    AppendRenderRun(Runs, FItem.DisplayText, [])
   else
     CollectRenderRuns(FItem.InlineNodes, [], Runs);
   if Length(Runs) = 0 then
@@ -457,18 +466,77 @@ end;
 
 { ===================== TFb2BlockList ===================== }
 
+function FirstParagraphInList(List: TFb2ObjectList): UnicodeString;
+var
+  I: Integer;
+begin
+  Result := '';
+  if List = nil then
+    Exit;
+  for I := 0 to List.Count - 1 do
+    if List[I] is TParagraph then
+    begin
+      Result := InlineText(TParagraph(List[I]).Content);
+      if Result <> '' then
+        Exit;
+    end;
+end;
+
+function ContainerPreview(const Prefix: UnicodeString;
+  List: TFb2ObjectList): UnicodeString;
+var
+  S: UnicodeString;
+begin
+  S := FirstParagraphInList(List);
+  if Length(S) > 60 then
+    S := Copy(S, 1, 60) + '…';
+  if S <> '' then
+    Result := Prefix + ' ' + S
+  else
+    Result := Prefix;
+end;
+
 function BlockSummary(Obj: TFb2Object): UnicodeString;
+var
+  P: TPoem;
+  I, Stanzas: Integer;
+  S: UnicodeString;
 begin
   if Obj is TEmptyLine then
     Result := ''
   else if Obj is TCite then
-    Result := '[Цитата: ' + IntToStr(TCite(Obj).Items.Count) + ' блок(ов)]'
+    Result := ContainerPreview('[Цитата]', TCite(Obj).Items)
   else if Obj is TPoem then
-    Result := '[Стихотворение]'
+  begin
+    P := TPoem(Obj);
+    Stanzas := 0;
+    S := '';
+    for I := 0 to P.Items.Count - 1 do
+      if P.Items[I] is TStanza then
+      begin
+        Inc(Stanzas);
+        if (S = '') and (TStanza(P.Items[I]).Verses.Count > 0) and
+           (TStanza(P.Items[I]).Verses[0] is TParagraph) then
+          S := InlineText(TParagraph(TStanza(P.Items[I]).Verses[0]).Content);
+      end;
+    Result := '[Стихотворение: строф — ' + IntToStr(Stanzas) + ']';
+    if S <> '' then
+    begin
+      if Length(S) > 40 then
+        S := Copy(S, 1, 40) + '…';
+      Result := Result + ' ' + S;
+    end;
+  end
   else if Obj is TTable then
     Result := '[Таблица: строк — ' + IntToStr(TTable(Obj).Rows.Count) + ']'
   else if Obj is TImage then
-    Result := '[Картинка: ' + TImage(Obj).Href + ']'
+  begin
+    Result := '[Картинка: ' + TImage(Obj).Href + ']';
+    if TImage(Obj).Alt <> '' then
+      Result := Result + ' ' + TImage(Obj).Alt;
+  end
+  else if Obj is TEpigraph then
+    Result := ContainerPreview('[Эпиграф]', TEpigraph(Obj).Items)
   else if Obj is TTitle then
     Result := '[Заголовок]'
   else
@@ -571,6 +639,17 @@ begin
     end;
     FItems.Add(Item);
   end;
+  { Эпиграфы секции (идут после заголовка, до контента). }
+  for I := 0 to FSection.Epigraphs.Count - 1 do
+    if FSection.Epigraphs[I] is TEpigraph then
+    begin
+      Item := TFb2BlockItem.Create;
+      Item.Section := FSection;
+      Item.Block := FSection.Epigraphs[I];
+      Item.Kind := fbkEpigraph;
+      Item.Caption := BlockSummary(Item.Block);
+      FItems.Add(Item);
+    end;
   for I := 0 to FSection.Content.Count - 1 do
   begin
     Obj := FSection.Content[I];
@@ -581,11 +660,22 @@ begin
       Item.Kind := fbkParagraph
     else if Obj is TSubtitle then
       Item.Kind := fbkSubtitle
+    else if Obj is TEmptyLine then
+      Item.Kind := fbkEmptyLine
+    else if Obj is TCite then
+      Item.Kind := fbkCite
+    else if Obj is TPoem then
+      Item.Kind := fbkPoem
+    else if Obj is TTable then
+      Item.Kind := fbkTable
+    else if Obj is TImage then
+      Item.Kind := fbkImage
     else
-    begin
       Item.Kind := fbkOther;
+    if Item.Kind = fbkEmptyLine then
+      Item.Caption := ''
+    else if Item.Kind <> fbkParagraph then
       Item.Caption := BlockSummary(Obj);
-    end;
     FItems.Add(Item);
   end;
 end;
@@ -655,7 +745,16 @@ end;
 
 procedure TFb2BlockList.ShowSection(ASection: TSection);
 begin
-  FinishEdit;
+  { Не вызываем FinishEdit/LayoutViews: старые виды могут ссылаться на уже
+    удалённые/заменённые объекты книги (после правки/Undo). Просто гасим
+    редактор и пересобираем список. }
+  if FEditMemo <> nil then
+    FEditMemo.Visible := False;
+  if (FEditIndex >= 0) and (FEditIndex < FViews.Count) then
+    TFb2BlockView(FViews[FEditIndex]).Editing := False;
+  FEditIndex := -1;
+  FEditItem := nil;
+  FEditNodes := nil;
   FSection := ASection;
   ClearItems;
   if FSection <> nil then
@@ -722,6 +821,48 @@ begin
     Result := TFb2BlockView(FViews[AIndex]);
 end;
 
+function TFb2BlockList.SelectedItem: TFb2BlockItem;
+begin
+  if (FSelected >= 0) and (FSelected < FItems.Count) then
+    Result := TFb2BlockItem(FItems[FSelected])
+  else
+    Result := nil;
+end;
+
+function TFb2BlockList.IndexOfBlock(ABlock: TFb2Object): Integer;
+var
+  I: Integer;
+begin
+  Result := -1;
+  if ABlock = nil then
+    Exit;
+  for I := 0 to FItems.Count - 1 do
+    if TFb2BlockItem(FItems[I]).Block = ABlock then
+      Exit(I);
+end;
+
+procedure TFb2BlockList.SelectBlockIndex(AIndex: Integer);
+begin
+  SetSelectedIndex(AIndex);
+end;
+
+function TFb2BlockList.InsertNoteLink(const ANoteText: UnicodeString;
+  out ANoteId: UnicodeString): Boolean;
+var
+  NoteSec: TSection;
+begin
+  Result := False;
+  ANoteId := '';
+  if (FDoc = nil) or (FEditMemo = nil) or not FEditMemo.Visible or
+     (FEditNodes = nil) or (FEditMemo.SelLength <= 0) then
+  begin
+    SetStatus('Выделите текст в редактируемом блоке для сноски');
+    Exit;
+  end;
+  Result := FDoc.InsertNoteLink(FEditNodes, FEditMemo.SelStart,
+    FEditMemo.SelLength, ANoteText, ANoteId, NoteSec);
+end;
+
 procedure TFb2BlockList.ViewClicked(AView: TFb2BlockView);
 var
   Idx: Integer;
@@ -736,8 +877,11 @@ begin
     AView.SetFocus;
   if TFb2BlockItem(FItems[Idx]).CanEdit then
     SetStatus('Двойной клик или Enter — редактировать блок')
+  else if TFb2BlockItem(FItems[Idx]).Kind in [fbkEpigraph, fbkCite, fbkPoem,
+    fbkTable, fbkImage] then
+    SetStatus('Двойной клик или Enter — открыть редактор блока')
   else
-    SetStatus('Блок пока только для просмотра (редактор — на следующих этапах)');
+    SetStatus('Блок только для просмотра (пустая строка / служебный блок)');
 end;
 
 procedure TFb2BlockList.ViewActivated(AView: TFb2BlockView);
@@ -760,7 +904,19 @@ begin
   Item := TFb2BlockItem(FItems[AIndex]);
   if not Item.CanEdit then
   begin
-    SetStatus('Блок пока только для просмотра (редактор — на следующих этапах)');
+    if (Item.Kind in [fbkEpigraph, fbkCite, fbkPoem, fbkTable, fbkImage]) and
+       Assigned(FOnEditComplex) then
+    begin
+      if (FEditMemo <> nil) and (FEditIndex <> -1) then
+        FinishEdit;
+      SetSelectedIndex(AIndex);
+      FOnEditComplex(Self, Item);
+      Exit;
+    end;
+    if Item.Kind = fbkEmptyLine then
+      SetStatus('Пустая строка: удалить или переместить кнопками блоков')
+    else
+      SetStatus('Для этого блока редактор не предусмотрен');
     Exit;
   end;
   if FEditIndex = AIndex then

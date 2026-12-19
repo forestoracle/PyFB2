@@ -20,9 +20,10 @@ FreePascal, — внешних зависимостей нет.
 | `fb2_writer.pas`      | `fb2_writer.py`        | готов  | **сборка FB2 из структур (round-trip, lossless)** |
 | `fb2_clone.pas`       | — (инфраструктура)     | готов  | глубокая копия структур (undo/redo, split/merge) |
 | `fb2_inline.pas`      | — (редактор)           | готов  | inline-содержимое: плоский текст и правка по диапазонам |
-| `fb2_edit.pas`        | — (редактор)           | готов  | `TFb2Document`: команды, undo/redo, валидация, автообёртка секций, `ToXml`/`ApplyXml` |
-| `fb2blocklist.pas`    | — (редактор, GUI)      | готов (M2) | блоки секции: рендер inline-разметки, in-place `TMemo`, стили по выделению |
-| `fb2bookeditor.pas`   | — (редактор, GUI)      | готов (M2) | `TFb2BookEditor`: структура, блоки, исходник XML (SynEdit), предпросмотр, описание |
+| `fb2_edit.pas`        | — (редактор)           | готов  | `TFb2Document`: команды, undo/redo, валидация, `ToXml`/`ApplyXml`, блоки/секции/контейнеры/сноски/картинки, пакетные транзакции |
+| `fb2blocklist.pas`    | — (редактор, GUI)      | готов (M2–M3) | блоки секции (включая эпиграфы): рендер inline-разметки, in-place `TMemo`, стили по выделению, сводки сложных блоков |
+| `fb2blockeditors.pas` | — (редактор, GUI)      | готов (M3) | диалоги cite/epigraph, poem, table (`TStringGrid`), image |
+| `fb2bookeditor.pas`   | — (редактор, GUI)      | готов (M2–M3) | `TFb2BookEditor`: структура/секции, блоки, исходник XML (SynEdit), предпросмотр, описание, команды блоков/секций |
 | `fb2_markdown.pas`    | `fb2_to_markdown.py`   | готов  | экспорт в Markdown + выгрузка изображений    |
 | `fb2_images.pas`      | `fb2_images.py`        | готов  | тип/размеры изображений (для конвертеров)    |
 | `fb2_to_txt.pas`      | `fb2_to_txt.py`        | готов  | экспорт в обычный текст (TXT)                |
@@ -218,27 +219,41 @@ fb2html_cli test_book.fb2 book.html images
   флажок `ShowButtons` и статус-бар показывают свойства компонента (подробности
   — [`demo/README.md`](demo/README.md)).
 - `fb2blocklist.pas` (`TFb2BlockList`, `TFb2BlockView`, `TFb2BlockItem`) —
-  список блоков выбранной секции для WYSIWYG-редактора (этап M2): отрисовка
-  inline-разметки на `TCanvas` (`strong`/`emphasis`/`strikethrough`/`sub`/
-  `sup`/`code`/ссылки, inline-картинка как `□`, перенос по словам); двойной
-  клик/`Enter` открывает поверх блока `TMemo` с плоским текстом, правка сразу
-  идёт в `TFb2Document` (серия вводов одного блока объединяется в один шаг
-  Undo); `ApplyStyleToSelection`/`RemoveStyleFromSelection` применяют/снимают
-  стиль по выделению. Правятся заголовок из одного абзаца, абзацы и
-  подзаголовки; `cite`/`epigraph`/`poem`/`table`/`image`/`empty-line` пока
-  показываются сводками (их редакторы — этап M3).
-- `fb2bookeditor.pas` (`TFb2BookEditor`) — GUI-каркас редактора FB2 (M2):
-  слева дерево тел/секций (`TTreeView`), по центру вкладки «Блоки»
-  (`TFb2BlockList` + кнопки `Ж/К/З/Код/Верх/Низ/Ссылка…`) и «Исходник XML»
-  (`TSynEdit` + `TSynXMLSyn`, уход с вкладки применяет XML через
-  `TFb2Document.ApplyXml`, ошибка не пускает уйти и сохраняет текст), справа
-  предпросмотр всей книги (`TFb2Viewer`, debounce 400 мс). Команды
-  `LoadBook`, `SaveBook`, `RevertBook`, `Undo`, `Redo`, `Validate`,
-  `RefreshPreview`, `ConfirmDiscard`; «Описание…» — модальное окно с
-  `TFb2MetadataPanel.BindBook` в транзакции `BeginEdit`/`Commit`/`Rollback`.
-  Требует `SynEdit` (штатный пакет Lazarus) и `FrameViewer09`; в
-  `pyfb2viewer.lpk` не входит — подключается из исходников (демо
-  **`pas/demo/fb2bookeditor_app.lpi`**, см. [`demo/README.md`](demo/README.md)).
+  список блоков выбранной секции (M2–M3): отрисовка inline-разметки на
+  `TCanvas` (`strong`/`emphasis`/`strikethrough`/`sub`/`sup`/`code`/ссылки,
+  inline-картинка как `□`, перенос по словам); двойной клик/`Enter` открывает
+  поверх блока `TMemo` с плоским текстом для абзацев/подзаголовков/заголовка
+  (правка сразу идёт в `TFb2Document`, серия вводов одного блока — один шаг
+  Undo); стили по выделению (`ApplyStyleToSelection`/`RemoveStyleFromSelection`);
+  эпиграфы секции и сложные блоки (`cite`/`poem`/`table`/`image`/`empty-line`)
+  показываются сводками, двойной клик по ним вызывает `OnEditComplex`;
+  `InsertNoteLink` делает сноску из выделения.
+- `fb2blockeditors.pas` — диалоги сложных блоков (M3): cite/epigraph (список
+  абзацев/подзаголовков/пустых строк, текст, авторы), poem (заголовок,
+  строфы и строки стихов, авторы, дата), table (`TStringGrid`, +/− строк и
+  столбцов, шапка `th`), image (`href` из `<binary>` или импорт файла,
+  alt/title). Пишут в `TFb2Document` внутри пакетной транзакции
+  `BeginBatch`/`CommitBatch`/`RollbackBatch`.
+- `fb2bookeditor.pas` (`TFb2BookEditor`) — GUI-редактор FB2 (M2–M3):
+  слева дерево тел/секций (`TTreeView`) с кнопками секций (`+`, `−`, `↑`, `↓`,
+  вложить/вынести), по центру вкладки «Блоки» (`TFb2BlockList`, панель стилей
+  `Ж/К/З/Код/Верх/Низ/Ссылка…` и панель блоков `+Абз/+Подзаг/+Цитата/+Стихи/
+  +Табл/+Картинка/+Пустая/+Эпигр`, «Удалить», `↑/↓`, «В цитату»,
+  «Развернуть», «Сноска…») и «Исходник XML» (`TSynEdit` + `TSynXMLSyn`, уход с
+  вкладки применяет XML через `TFb2Document.ApplyXml`, ошибка не пускает уйти
+  и сохраняет текст), справа предпросмотр всей книги (`TFb2Viewer`,
+  debounce 400 мс). Команды `LoadBook`, `SaveBook` (с `NormalizeForSave` и
+  проверкой), `RevertBook`, `Undo`, `Redo`, `Validate`, `RefreshPreview`,
+  `ConfirmDiscard`, команды блоков/секций (`AddBlock`, `DeleteSelectedBlock`,
+  `MoveSelectedBlock`, `WrapSelectedInCite`, `UnwrapSelectedCite`,
+  `InsertNoteForSelection`, `EditComplexBlock`, `SelectSection`,
+  `AddSectionToSelected`, `DeleteSelectedSection`, `MoveSelectedSection`,
+  `IndentSelectedSection`, `OutdentSelectedSection`); «Описание…» — модальное
+  окно с `TFb2MetadataPanel.BindBook` в транзакции
+  `BeginEdit`/`Commit`/`Rollback`. Требует `SynEdit` (штатный пакет Lazarus)
+  и `FrameViewer09`; в `pyfb2viewer.lpk` не входит — подключается из
+  исходников (демо **`pas/demo/fb2bookeditor_app.lpi`**, см.
+  [`demo/README.md`](demo/README.md)).
 - `fb2renamelist.pas` (`TFb2RenameList`) — предпросмотр переименования «было →
   станет» по шаблону (`fb2_renamer`/`fb2_group_renamer`) с выполнением по кнопке.
 - `fb2filetreeview.pas` (`TFb2FileTreeView`) — дерево файловой системы
@@ -625,17 +640,20 @@ end;
     пробельно-переводной фрагмент текстового узла (например, `"\n\t "` →
     `" "`), тогда как `xml.etree` сохраняет его целиком. Это поведение
     `fb2_parser.pas`; на структуру HTML оно не влияет.
-- Консольные тесты `pas/tests/test_edit` — 86 проверок (M1 + M2): inline-правка
+- Консольные тесты `pas/tests/test_edit` — 190 проверок (M1–M3): inline-правка
   с сохранением разметки, undo/redo, слияние правок, rollback,
   сохранение/перечитывание, revert, стили по диапазону, ссылка/вставка в
   emphasis, секции, `ValidateBook`, `ToXml`/`ApplyXml` (включая ошибку
-  разбора без изменения книги/истории).
-- Временный GUI-самотест `TFb2BookEditor` (M2, 57 проверок; в репозиторий не
-  входит): загрузка фикстуры, геометрия областей, правка текста со слиянием
-  Undo, стиль по выделению, Undo/Redo, исходник XML (применение, ошибка,
-  возврат без транзакции), предпросмотр, `TFb2MetadataPanel.BindBook`, smoke
-  на `roundtrip_all.fb2` и «Атомной базе.fb2» (дерево и предпросмотр
-  загружаются). Сборка демо: `lazbuild pas/demo/fb2bookeditor_app.lpi`.
+  разбора без изменения книги/истории), M3: пакетные транзакции, блоки и
+  контейнеры (cite/epigraph/poem/stanza), таблицы, стихи, картинка/бинарники,
+  сноски, `UniqueId`, `PruneUnusedBinaries`, `NormalizeForSave`, операции
+  секций.
+- Временный GUI-самотест `TFb2BookEditor` (M2–M3, 87 проверок; в репозиторий
+  не входит): команды блоков и секций, эпиграфы/сложные блоки, диалоги
+  cite/epigraph/poem/table/image с авто-подтверждением, сноска из выделения,
+  нормализация при сохранении, smoke на `roundtrip_all.fb2` и «Атомной
+  базе.fb2» (дерево, блоки и предпросмотр загружаются). Сборка демо:
+  `lazbuild pas/demo/fb2bookeditor_app.lpi`.
 - Известное ограничение (одинаковое для Python- и Pascal-версии): writer
   сериализует основное подмножество полей — `publish-info`, `custom-info`,
   `keywords`, `translators`, `src-*`, `history`, `output` не сохраняются.

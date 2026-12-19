@@ -596,6 +596,436 @@ begin
   end;
 end;
 
+function FindBlockById(List: TFb2ObjectList; const AId: UnicodeString): TFb2Object;
+var
+  I: Integer;
+  B: TFb2Object;
+begin
+  Result := nil;
+  if List = nil then
+    Exit;
+  for I := 0 to List.Count - 1 do
+  begin
+    B := List[I];
+    if (B is TCite) and (TCite(B).Id = AId) then
+      Exit(B);
+    if (B is TPoem) and (TPoem(B).Id = AId) then
+      Exit(B);
+    if (B is TTable) and (TTable(B).Id = AId) then
+      Exit(B);
+    if (B is TImage) and (TImage(B).Id = AId) then
+      Exit(B);
+  end;
+end;
+
+procedure TestM3Blocks;
+var
+  Doc: TFb2Document;
+  S: TSection;
+  P, PNew: TParagraph;
+  E: TEpigraph;
+  Cite: TCite;
+  Poem: TPoem;
+  St: TStanza;
+  Tbl: TTable;
+  Png: array[0..7] of Byte = ($89, $50, $4E, $47, $0D, $0A, $1A, $0A);
+  BeforeCount, BeforeBins, Idx: Integer;
+  ImgPath, Href, BinId: UnicodeString;
+  FS: TFileStream;
+  Img: TImage;
+  B: TBinary;
+  TempDoc: TFb2Document;
+begin
+  WriteLn('--- M3: пакет, блоки, контейнеры');
+  Doc := TFb2Document.Create;
+  TempDoc := TFb2Document.Create;
+  try
+    { Пакетная транзакция: несколько команд — один шаг Undo. }
+    Doc.LoadFromFile(Fixture);
+    S := FindSection(Doc.Book.Bodies, 's1');
+    P := FindParagraphInList(S.Content, 'p1');
+    Doc.BeginBatch;
+    Ok(Doc.InBatch, 'BeginBatch: InBatch = True');
+    Doc.SetParagraphText(P, 'Пакет A');
+    Doc.SetParagraphText(P, 'Пакет B');
+    Ok(not Doc.Modified, 'Batch: до CommitBatch Modified = False');
+    Doc.CommitBatch;
+    Ok(not Doc.InBatch and Doc.Modified, 'CommitBatch: транзакция завершена');
+    Eq(InlineText(FindParagraphInList(
+      FindSection(Doc.Book.Bodies, 's1').Content, 'p1').Content), 'Пакет B',
+      'Batch: правки применены');
+    Ok(Doc.Undo, 'Batch: Undo -> True');
+    Ok(Pos('Текст с ', InlineText(FindParagraphInList(
+      FindSection(Doc.Book.Bodies, 's1').Content, 'p1').Content)) = 1,
+      'Batch: Undo вернул исходный текст');
+
+    { RollbackBatch возвращает книгу-снимок. }
+    Doc.LoadFromFile(Fixture);
+    S := FindSection(Doc.Book.Bodies, 's1');
+    P := FindParagraphInList(S.Content, 'p1');
+    Doc.BeginBatch;
+    Doc.SetParagraphText(P, 'Откат');
+    Doc.RollbackBatch;
+    Ok(not Doc.InBatch, 'RollbackBatch: пакет закрыт');
+    P := FindParagraphInList(FindSection(Doc.Book.Bodies, 's1').Content, 'p1');
+    Ok((P <> nil) and (Pos('Текст с ', InlineText(P.Content)) = 1),
+      'RollbackBatch: книга восстановлена');
+
+    { AddBlock/MoveBlock/DeleteBlock + cite. }
+    Doc.LoadFromFile(Fixture);
+    S := FindSection(Doc.Book.Bodies, 's1');
+    P := FindParagraphInList(S.Content, 'p1');
+    BeforeCount := S.Content.Count;
+    PNew := TParagraph.Create;
+    PNew.Content.Add(TStyleNode.Create(TEXT_NODE_NAME, 'Новый абзац M3'));
+    Ok(Doc.AddBlock(S, PNew, P), 'AddBlock: вставлен после p1');
+    Eq(IntToStr(S.Content.Count), IntToStr(BeforeCount + 1),
+      'AddBlock: число блоков +1');
+    Idx := S.Content.IndexOf(PNew);
+    Ok(Idx = S.Content.IndexOf(P) + 1, 'AddBlock: позиция после AfterBlock');
+    Ok(Doc.MoveBlock(S, PNew, -1), 'MoveBlock: вверх');
+    Ok(S.Content.IndexOf(PNew) = Idx - 1, 'MoveBlock: индекс уменьшился');
+    Ok(Doc.MoveBlock(S, PNew, 1), 'MoveBlock: вниз');
+    Cite := Doc.WrapBlockInCite(S, PNew);
+    Ok(Cite <> nil, 'WrapBlockInCite: цитата создана');
+    if Cite <> nil then
+    begin
+      Ok((Cite.Items.Count = 1) and (Cite.Items[0] = PNew),
+        'WrapBlockInCite: блок внутри цитаты');
+      Ok(S.Content.IndexOf(Cite) >= 0, 'WrapBlockInCite: цитата в Content');
+      Ok(Doc.UnwrapCite(S, Cite), 'UnwrapCite: True');
+      Ok(S.Content.IndexOf(PNew) >= 0, 'UnwrapCite: блок вернулся в Content');
+    end;
+    Ok(Doc.DeleteBlock(S, PNew), 'DeleteBlock: True');
+    Eq(IntToStr(S.Content.Count), IntToStr(BeforeCount),
+      'DeleteBlock: число блоков восстановлено');
+
+    { Эпиграфы секции. }
+    BeforeCount := S.Epigraphs.Count;
+    E := Doc.AddEpigraph(S);
+    Ok(E <> nil, 'AddEpigraph: создан');
+    Eq(IntToStr(S.Epigraphs.Count), IntToStr(BeforeCount + 1),
+      'AddEpigraph: список вырос');
+    P := TParagraph(Doc.AddContainerBlock(E, 'p', nil, 'Эпиграф M3'));
+    Ok((P <> nil) and (InlineText(P.Content) = 'Эпиграф M3'),
+      'AddContainerBlock: абзац эпиграфа');
+    Doc.SetContainerTextAuthors(E, 'Автор 1' + #10 + 'Автор 2');
+    Eq(IntToStr(E.TextAuthor.Count), '2', 'SetContainerTextAuthors: 2 автора');
+    Ok(Doc.MoveContainerItem(E, P, -1), 'MoveContainerItem: перемещение');
+    Ok(Doc.DeleteContainerItem(E, P), 'DeleteContainerItem: удаление');
+    Ok(Doc.DeleteEpigraph(S, E), 'DeleteEpigraph: True');
+    Eq(IntToStr(S.Epigraphs.Count), IntToStr(BeforeCount),
+      'DeleteEpigraph: список восстановлен');
+
+    { Цитата cite1: абзацы и text-author. }
+    Cite := TCite(FindBlockById(S.Content, 'cite1'));
+    Ok(Cite <> nil, 'найдена цитата cite1');
+    if Cite <> nil then
+    begin
+      P := TParagraph(Doc.AddContainerBlock(Cite, 'p', nil, 'Абзац цитаты M3'));
+      Ok((P <> nil) and (InlineText(P.Content) = 'Абзац цитаты M3'),
+        'cite: AddContainerBlock p');
+      Doc.SetContainerTextAuthors(Cite, 'Автор цитаты M3');
+      Ok((Cite.TextAuthor.Count = 1) and
+        (InlineText(TParagraph(Cite.TextAuthor[0]).Content) =
+          'Автор цитаты M3'), 'cite: SetContainerTextAuthors');
+      Ok(Doc.DeleteContainerItem(Cite, P), 'cite: DeleteContainerItem');
+    end;
+
+    { Стихотворение poem1. }
+    Poem := TPoem(FindBlockById(S.Content, 'poem1'));
+    Ok(Poem <> nil, 'найдено стихотворение poem1');
+    if Poem <> nil then
+    begin
+      BeforeCount := Poem.Items.Count;
+      St := TStanza(Doc.AddContainerBlock(Poem, 'stanza', nil, 'Стих 1'));
+      Ok(St <> nil, 'poem: AddContainerBlock stanza');
+      if St <> nil then
+      begin
+        Eq(IntToStr(Poem.Items.Count), IntToStr(BeforeCount + 1),
+          'poem: строф стало больше');
+        Doc.SetStanzaVerses(St, 'Строка 1' + #10 + 'Строка 2');
+        Ok((St.Verses.Count = 2) and
+          (InlineText(TParagraph(St.Verses[1]).Content) = 'Строка 2'),
+          'SetStanzaVerses: две строки');
+        Ok(Doc.DeleteContainerItem(Poem, St), 'poem: удаление строфы');
+        Eq(IntToStr(Poem.Items.Count), IntToStr(BeforeCount),
+          'poem: строф снова столько же');
+      end;
+      Doc.SetPoemTitle(Poem, 'Заголовок стиха M3');
+      Ok((Poem.Title <> nil) and
+        (Pos('Заголовок стиха M3', InlineText(
+          TParagraph(Poem.Title.Items[0]).Content)) > 0),
+        'SetPoemTitle: заголовок изменён');
+      Doc.SetPoemDate(Poem, '2026', '2026-12-19');
+      Ok((Poem.Date <> nil) and (Poem.Date.Value = '2026') and
+        (Poem.Date.DateValue = '2026-12-19'), 'SetPoemDate: дата задана');
+      Doc.SetContainerTextAuthors(Poem, 'Поэт M3');
+      Ok(Poem.TextAuthor.Count = 1, 'poem: SetContainerTextAuthors');
+    end;
+
+    { Таблица tbl1. }
+    Tbl := TTable(FindBlockById(S.Content, 'tbl1'));
+    Ok(Tbl <> nil, 'найдена таблица tbl1');
+    if Tbl <> nil then
+    begin
+      Doc.SetTableSize(Tbl, 2, 2);
+      Ok((Tbl.Rows.Count = 2) and
+        (TTableRow(Tbl.Rows[0]).Cells.Count = 2) and
+        (TTableRow(Tbl.Rows[1]).Cells.Count = 2),
+        'SetTableSize: таблица 2x2');
+      Doc.SetTableCellText(TTableCell(TTableRow(Tbl.Rows[0]).Cells[0]),
+        'Ячейка M3');
+      Eq(InlineText(TTableCell(TTableRow(Tbl.Rows[0]).Cells[0]).Children),
+        'Ячейка M3', 'SetTableCellText: текст ячейки');
+      Doc.SetTableHeaderRow(Tbl, True);
+      Ok(TTableCell(TTableRow(Tbl.Rows[0]).Cells[0]).IsHeader and
+        TTableCell(TTableRow(Tbl.Rows[0]).Cells[1]).IsHeader,
+        'SetTableHeaderRow(True): th в первой строке');
+      Doc.SetTableHeaderRow(Tbl, False);
+      Ok(not TTableCell(TTableRow(Tbl.Rows[0]).Cells[0]).IsHeader,
+        'SetTableHeaderRow(False): снова td');
+    end;
+
+    { Картинка из файла, атрибуты, чистка binary. }
+    ImgPath := TempFile('pyfb2-m3-selftest.png');
+    FS := TFileStream.Create(ImgPath, fmCreate);
+    try
+      FS.WriteBuffer(Png[0], Length(Png));
+    finally
+      FS.Free;
+    end;
+    BeforeBins := Doc.Book.Binaries.Count;
+    Img := TImage.Create;
+    Ok(Doc.AddImageFromFile(ImgPath, Href, BinId),
+      'AddImageFromFile: True');
+    Ok((Copy(Href, 1, 1) = '#') and (Length(Href) > 1) and (BinId <> ''),
+      'AddImageFromFile: href = #id');
+    Ok(Doc.Book.Binaries.Count = BeforeBins + 1,
+      'AddImageFromFile: binary добавлен');
+    B := TBinary(Doc.Book.Binaries[Doc.Book.Binaries.Count - 1]);
+    Ok((B.ContentType = 'image/png') and (Length(B.Data) > 0) and
+      (B.Id = BinId), 'AddImageFromFile: content-type и base64');
+    Img.Href := Href;
+    Ok(Doc.AddBlock(S, Img), 'AddBlock: картинка в секцию');
+    Doc.SetImageAttrs(Img, Href, 'Альт M3', 'Заголовок M3');
+    Ok((Img.Alt = 'Альт M3') and (Img.Title = 'Заголовок M3'),
+      'SetImageAttrs: alt/title');
+    Ok(Doc.DeleteBlock(S, Img), 'DeleteBlock: картинка удалена');
+    Ok(Doc.Book.Binaries.Count = BeforeBins,
+      'DeleteBlock: неиспользуемый binary удалён');
+    SysUtils.DeleteFile(ImgPath);
+  finally
+    Doc.Free;
+    TempDoc.Free;
+  end;
+end;
+
+function HasNoteLink(Nodes: TFb2ObjectList; const Id: UnicodeString): Boolean;
+var
+  I: Integer;
+  SN: TStyleNode;
+begin
+  Result := False;
+  if Nodes = nil then
+    Exit;
+  for I := 0 to Nodes.Count - 1 do
+    if Nodes[I] is TStyleNode then
+    begin
+      SN := TStyleNode(Nodes[I]);
+      if (SN.Tag = 'a') and (SN.LinkType = 'note') and
+         (SN.Href = '#' + Id) then
+        Exit(True);
+      if HasNoteLink(SN.Children, Id) then
+        Exit(True);
+    end;
+end;
+
+procedure TestM3SectionsNotes;
+var
+  Doc: TFb2Document;
+  Issues: TTextList;
+  Body, NotesBody: TBody;
+  S1, S2, NewSec, Child: TSection;
+  P: TParagraph;
+  B: TBinary;
+  BeforeContent, BeforeSections, BeforeBin, Idx: Integer;
+  Fixed: Integer;
+  NoteId: UnicodeString;
+  NoteSec: TSection;
+  Id1, Id2: UnicodeString;
+  S1WasLeaf: Boolean;
+begin
+  WriteLn('--- M3: секции, сноски, нормализация, binary');
+  Doc := TFb2Document.Create;
+  Issues := TTextList.Create;
+  try
+    { Секции: добавление/удаление/перемещение/вложение/вынесение. }
+    Doc.LoadFromFile(Fixture);
+    Body := TBody(Doc.Book.Bodies[0]);
+    S1 := FindSection(Doc.Book.Bodies, 's1');
+    S2 := FindSection(Doc.Book.Bodies, 's2');
+    BeforeSections := Body.Sections.Count;
+    NewSec := Doc.AddSection(Body, nil);
+    Ok((NewSec <> nil) and (Body.Sections.IndexOf(NewSec) >= 0),
+      'AddSection: новая секция в теле');
+    Ok((NewSec.Title <> nil) and (NewSec.Title.Items.Count = 1),
+      'AddSection: заголовок «Новая глава»');
+    Eq(IntToStr(Body.Sections.Count), IntToStr(BeforeSections + 1),
+      'AddSection: секций +1');
+    Ok(Doc.DeleteSection(Body, NewSec), 'DeleteSection: True');
+    Eq(IntToStr(Body.Sections.Count), IntToStr(BeforeSections),
+      'DeleteSection: секций снова столько же');
+
+    { Добавление подсекции в секцию с контентом — автообёртка. }
+    BeforeContent := S1.Content.Count;
+    BeforeSections := S1.Sections.Count;
+    S1WasLeaf := BeforeSections = 0;
+    Child := Doc.AddSection(Body, S1);
+    Ok(Child <> nil, 'AddSection: подсекция создана');
+    Ok(S1.Content.Count = 0, 'AddSection: контент родителя обёрнут');
+    Ok((S1.Sections.Count = BeforeSections + 2) and
+      (S1.Sections[0] is TSection) and
+      (TSection(S1.Sections[0]).Title = nil) and
+      (TSection(S1.Sections[0]).Content.Count = BeforeContent),
+      'AddSection: анонимная обёртка с прежним контентом');
+    Ok(S1.Sections.IndexOf(Child) = S1.Sections.Count - 1,
+      'AddSection: новая подсекция последней');
+    Issues.Clear;
+    ValidateBook(Doc.Book, Issues);
+    Ok(not IssuesHas(Issues, 'смешанная'),
+      'AddSection: смешанных секций нет (валидно)');
+    Ok(Doc.Undo, 'AddSection: Undo -> True');
+    S1 := FindSection(Doc.Book.Bodies, 's1');
+    Ok((S1.Content.Count = BeforeContent) and
+      (S1.Sections.Count = BeforeSections),
+      'AddSection: Undo вернул контент родителя');
+    if S1WasLeaf then
+      Ok(not SectionIsMixed(S1), 'AddSection: после Undo s1 снова лист');
+
+    { Вложение/вынесение. }
+    Doc.LoadFromFile(Fixture);
+    Body := TBody(Doc.Book.Bodies[0]);
+    S1 := FindSection(Doc.Book.Bodies, 's1');
+    S2 := FindSection(Doc.Book.Bodies, 's2');
+    Idx := Body.Sections.IndexOf(S2);
+    Ok(Doc.IndentSection(Body, S2), 'IndentSection: True');
+    Ok(S1.Sections.IndexOf(S2) >= 0, 'IndentSection: s2 внутри s1');
+    Issues.Clear;
+    ValidateBook(Doc.Book, Issues);
+    Ok(not IssuesHas(Issues, 'смешанная'), 'IndentSection: без смешанных');
+    Ok(Doc.OutdentSection(Body, S2), 'OutdentSection: True');
+    Ok((Body.Sections.IndexOf(S2) = Idx) and (S1.Sections.IndexOf(S2) < 0),
+      'OutdentSection: s2 снова после s1');
+    Ok(Doc.MoveSection(Body, S2, -1), 'MoveSection: вверх');
+    Ok(Body.Sections.IndexOf(S2) = Idx - 1, 'MoveSection: индекс уменьшился');
+    Ok(Doc.MoveSection(Body, S2, 1), 'MoveSection: вниз');
+    Ok(Body.Sections.IndexOf(S2) = Idx, 'MoveSection: индекс восстановлен');
+
+    { Удаление единственной секции тела запрещено (body: section+). }
+    NotesBody := FindNotesBody(Doc.Book);
+    Ok(NotesBody <> nil, 'FindNotesBody: тело примечаний найдено');
+    if (NotesBody <> nil) and (NotesBody.Sections.Count > 0) then
+    begin
+      Idx := NotesBody.Sections.Count;
+      Ok(not Doc.DeleteSection(NotesBody, TSection(NotesBody.Sections[0])),
+        'DeleteSection: последнюю секцию тела удалить нельзя');
+      Eq(IntToStr(NotesBody.Sections.Count), IntToStr(Idx),
+        'DeleteSection: тело не изменилось');
+    end;
+
+    { AddBlock в секцию с подсекциями и пустым Content. }
+    Doc.LoadFromFile(Fixture);
+    S2 := FindSection(Doc.Book.Bodies, 's2');
+    P := TParagraph.Create;
+    P.Content.Add(TStyleNode.Create(TEXT_NODE_NAME, 'Блок в подсекции'));
+    Ok(Doc.AddBlock(S2, P), 'AddBlock: в секцию с подсекциями');
+    Ok((S2.Content.Count = 0) and (S2.Sections[0] is TSection) and
+      (TSection(S2.Sections[0]).Title = nil) and
+      (TSection(S2.Sections[0]).Content.IndexOf(P) >= 0),
+      'AddBlock: блок ушёл в анонимную первую подсекцию');
+    Issues.Clear;
+    ValidateBook(Doc.Book, Issues);
+    Ok(not IssuesHas(Issues, 'смешанная'),
+      'AddBlock: секция не смешанная');
+
+    { Сноска: body notes создаётся/дополняется, ссылка type=note. }
+    Doc.LoadFromFile(Fixture);
+    S1 := FindSection(Doc.Book.Bodies, 's1');
+    P := FindParagraphInList(S1.Content, 'p1');
+    NotesBody := FindNotesBody(Doc.Book);
+    BeforeSections := 0;
+    if NotesBody <> nil then
+      BeforeSections := NotesBody.Sections.Count;
+    Ok(Doc.InsertNoteLink(P.Content, 1, 4, 'Текст сноски M3', NoteId, NoteSec),
+      'InsertNoteLink: True');
+    Ok((NoteId <> '') and (NoteSec <> nil) and (NoteSec.Id = NoteId),
+      'InsertNoteLink: id и секция примечания');
+    NotesBody := FindNotesBody(Doc.Book);
+    Ok((NotesBody <> nil) and (NotesBody.Sections.Count = BeforeSections + 1),
+      'InsertNoteLink: примечание добавлено в notes');
+    Ok(HasNoteLink(P.Content, NoteId), 'InsertNoteLink: ссылка type=note');
+    Issues.Clear;
+    Ok(ValidateBook(Doc.Book, Issues), 'InsertNoteLink: книга валидна');
+    Ok(Doc.Undo, 'InsertNoteLink: Undo -> True');
+    P := FindParagraphInList(FindSection(Doc.Book.Bodies, 's1').Content, 'p1');
+    Ok(not HasNoteLink(P.Content, NoteId),
+      'InsertNoteLink: Undo убрал ссылку');
+    NotesBody := FindNotesBody(Doc.Book);
+    Ok((NotesBody = nil) or (NotesBody.Sections.Count = BeforeSections),
+      'InsertNoteLink: Undo убрал примечание');
+
+    { Уникальность id. }
+    Id1 := Doc.UniqueId('note');
+    Id2 := Doc.UniqueId('img');
+    Ok((Id1 <> '') and (Id2 <> '') and (Id1 <> Id2),
+      'UniqueId: разные id');
+    Ok(Doc.UniqueId('note') = Id1,
+      'UniqueId: детерминирован без изменений');
+
+    { Нормализация смешанных секций перед сохранением. }
+    Doc.LoadFromFile(Fixture);
+    S1 := FindSection(Doc.Book.Bodies, 's1');
+    S1.Sections.Add(TSection.Create);
+    Ok(SectionIsMixed(S1), 'Normalize: секция смешанная (подготовка)');
+    Issues.Clear;
+    ValidateBook(Doc.Book, Issues);
+    Ok(IssuesHas(Issues, 'смешанная'), 'Normalize: предупреждение валидатора');
+    Fixed := Doc.NormalizeForSave;
+    Ok(Fixed >= 1, 'NormalizeForSave: исправлено >= 1');
+    Ok(not SectionIsMixed(S1), 'NormalizeForSave: секция не смешанная');
+    Issues.Clear;
+    ValidateBook(Doc.Book, Issues);
+    Ok(not IssuesHas(Issues, 'смешанная'),
+      'NormalizeForSave: предупреждение ушло');
+    Ok(Doc.Undo, 'NormalizeForSave: Undo -> True');
+    Ok(SectionIsMixed(FindSection(Doc.Book.Bodies, 's1')),
+      'NormalizeForSave: Undo вернул смешанную секцию');
+
+    { PruneUnusedBinaries. }
+    Doc.LoadFromFile(Fixture);
+    BeforeBin := Doc.Book.Binaries.Count;
+    B := TBinary.Create;
+    B.Id := 'unused-bin-m3';
+    B.ContentType := 'image/png';
+    B.Data := 'AAAA';
+    Doc.Book.Binaries.Add(B);
+    Ok(Doc.PruneUnusedBinaries >= 1, 'PruneUnusedBinaries: удалено >= 1');
+    Ok(Doc.Book.Binaries.Count = BeforeBin,
+      'PruneUnusedBinaries: неиспользуемый удалён');
+    Ok(Doc.PruneUnusedBinaries = 0, 'PruneUnusedBinaries: повторно 0');
+    Idx := 0;
+    for Fixed := 0 to Doc.Book.Binaries.Count - 1 do
+      if (Doc.Book.Binaries[Fixed] is TBinary) and
+         (TBinary(Doc.Book.Binaries[Fixed]).Id = 'cover.jpg') then
+        Inc(Idx);
+    Ok(Idx = 1, 'PruneUnusedBinaries: cover.jpg остался');
+  finally
+    Issues.Free;
+    Doc.Free;
+  end;
+end;
+
 procedure SetupConsole;
 begin
   {$IFDEF WINDOWS}
@@ -613,6 +1043,8 @@ begin
   TestSectionOps;
   TestValidationErrors;
   TestXmlApply;
+  TestM3Blocks;
+  TestM3SectionsNotes;
   WriteLn;
   WriteLn('Итого: OK ', Passes, ', FAIL ', Failures);
   if Failures = 0 then
