@@ -235,10 +235,11 @@ end;
 procedure TFb2Outline.Rebuild;
 var
   Entries: TTocEntryList;
-  I, Lvl: Integer;
+  I, Lvl, StackCount: Integer;
   E: TTocEntry;
-  Parents: array of TTreeNode;
   Node: TTreeNode;
+  StackNodes: array of TTreeNode;
+  StackLevels: array of Integer;
 begin
   FUpdating := True;
   Items.BeginUpdate;
@@ -255,26 +256,49 @@ begin
     if Entries = nil then
       Exit;
 
-    SetLength(Parents, 0);
+    { Стек открытых узлов — тот же алгоритм, что в BuildTocTree (fb2_html):
+      родитель новой записи — ближайший предыдущий заголовок с МЕНЬШИМ level.
+      Так дерево всегда совпадает с <nav class="toc">, в том числе когда:
+        * у тела книги нет <title> и первая запись идёт с level = 1 (level 0
+          в TocEntries отсутствует — например, титул свёрстан <section>);
+        * у промежуточной секции нет заголовка и level «перепрыгивает»
+          ступень (запись становится ребёнком ближайшего заголовка выше);
+        * после вложенной главы снова идёт глава того же уровня.
+      Элемент 0 — виртуальный корень с level 0 (в дереве его нет): записи
+      level 0 (тело с <title>) становятся корнями дерева. }
+    StackCount := 1;
+    SetLength(StackNodes, 1);
+    SetLength(StackLevels, 1);
+    StackNodes[0] := nil;
+    StackLevels[0] := 0;
+
     for I := 0 to Entries.Count - 1 do
     begin
       E := Entries[I];
       Lvl := E.Level;
       if Lvl < 0 then
         Lvl := 0;
-      if Lvl > Length(Parents) then
-        Lvl := Length(Parents);       { пропуск уровня не допускаем }
-      SetLength(Parents, Lvl + 1);
+      while (StackCount > 1) and (StackLevels[StackCount - 1] >= Lvl) do
+        Dec(StackCount);
 
-      if Lvl = 0 then
+      if StackCount = 1 then
         Node := Items.AddChild(nil, UTF8Encode(E.Title))
       else
-        Node := Items.AddChild(Parents[Lvl - 1], UTF8Encode(E.Title));
+        Node := Items.AddChild(StackNodes[StackCount - 1],
+          UTF8Encode(E.Title));
 
       FAnchors.Add(E.Anchor);
       FNodes.Add(Node);
       Node.Data := Pointer(PtrInt(FAnchors.Count - 1));
-      Parents[Lvl] := Node;
+
+      if StackCount >= Length(StackNodes) then
+      begin
+        SetLength(StackNodes, StackCount + 1);
+        SetLength(StackLevels, StackCount + 1);
+      end;
+      StackNodes[StackCount] := Node;
+      StackLevels[StackCount] := Lvl;
+      Inc(StackCount);
     end;
     FLastSerial := FViewer.DocumentSerial;
   finally

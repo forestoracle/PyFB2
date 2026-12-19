@@ -326,7 +326,8 @@ pyFB2/
   setup.py / pyproject.toml
 doc/                     # документация по модулям
 pas/                     # частичный порт на FreePascal (структуры, парсер, writer, markdown)
-                         # pas/demo/fb2viewer_app.lpi — готовое окно-читалка (Lazarus/LCL)
+                         # pas/demo/ — демо-приложения (fb2viewer_app — читалка,
+                         # fb2headingeditor_app — редактор вложенности заголовков)
 tools/                   # вспомогательные утилиты (dated_dirs.py — раскладка файлов по датам,
                          # fb2_author_from_dir.py — автор из имени каталога)
 ```

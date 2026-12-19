@@ -166,7 +166,11 @@ fb2html_cli test_book.fb2 book.html images
   из CSS понимает движок — в таблице `doc/fb2_viewer.md`.
 - `fb2outline.pas` (`TFb2Outline`) — дерево заголовков на `TTreeView`, связанное
   с `TFb2Viewer`: показывает оглавление книги и выполняет навигацию по выбору
-  узла (`TFb2Viewer.GoToAnchor`). Источник — `TFb2ToHtmlConverter.TocEntries`.
+  узла (`TFb2Viewer.GoToAnchor`). Источник — `TFb2ToHtmlConverter.TocEntries`;
+  дерево собирается из `level` тем же стековым алгоритмом, что
+  `<nav class="toc">` (корректно, если у тела нет `<title>` и первая запись
+  идёт с `level = 1`, при пропуске уровня из-за секции без заголовка и при
+  нескольких телах без титула).
   Картинки узлов — из `TImageList`: свойства `Images`/`StateImages` и события
   `OnGetImageIndex`/`OnGetSelectedIndex` переопубликованы (у `TCustomTreeView`
   они только `public`), компонент сам раздаёт картинки по уровню заголовка
@@ -201,7 +205,10 @@ fb2html_cli test_book.fb2 book.html images
   в предыдущий заголовок (поддерево переезжает целиком), «Сохранить» пишет FB2
   через `fb2_writer`. Свойства `FileName`, `ShowButtons`, `Modified`, `Book`,
   `Tree`; методы `LoadFromFile`, `SaveToFile`, `Revert`, `IndentSelected`,
-  `OutdentSelected`.
+  `OutdentSelected`. Готовое демо-окно — **`pas/demo/fb2headingeditor_app.lpi`**:
+  кнопка «Пример» создаёт учебную книгу с перепутанной вложенностью глав, а
+  флажок `ShowButtons` и статус-бар показывают свойства компонента (подробности
+  — [`demo/README.md`](demo/README.md)).
 - `fb2renamelist.pas` (`TFb2RenameList`) — предпросмотр переименования «было →
   станет» по шаблону (`fb2_renamer`/`fb2_group_renamer`) с выполнением по кнопке.
 - `fb2filetreeview.pas` (`TFb2FileTreeView`) — дерево файловой системы
