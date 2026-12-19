@@ -110,6 +110,8 @@ type
     function ParseStylesheets: TFb2ObjectList;
     function ParseBinaries: TFb2ObjectList;
     function ParseBodies: TFb2ObjectList;
+    { Перенести в книгу неизвестные атрибуты/дочерние элементы корня (M4). }
+    procedure CaptureBookRoot(Book: TFictionBook);
 
     function ParseDescriptionElem(Elem: TDOMElement): TDescription;
     function ParseBody(Elem: TDOMElement): TBody;
@@ -145,6 +147,8 @@ function ToVAlignEnum(const S: UnicodeString): TVAlign;
 function ToShareModeEnum(const S: UnicodeString): TShareMode;
 function ToDocGenEnum(const S: UnicodeString): TDocGenerationInstruction;
 function Base64DecodeString(const S: UnicodeString): TBytes;
+{ Сериализация DOM-узла в XML-строку (passthrough неизвестных элементов M4). }
+function SerializeNode(Node: TDOMNode): UnicodeString;
 
 implementation
 
@@ -172,6 +176,126 @@ begin
     (AName = 'strong') or (AName = 'emphasis') or (AName = 'style') or
     (AName = 'a') or (AName = 'strikethrough') or (AName = 'sub') or
     (AName = 'sup') or (AName = 'code') or (AName = 'image');
+end;
+
+function XmlEscapeText(const S: UnicodeString): UnicodeString;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 1 to Length(S) do
+    case S[I] of
+      '&': Result := Result + '&amp;';
+      '<': Result := Result + '&lt;';
+      '>': Result := Result + '&gt;';
+    else
+      Result := Result + S[I];
+    end;
+end;
+
+function XmlEscapeAttr(const S: UnicodeString): UnicodeString;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 1 to Length(S) do
+    case S[I] of
+      '&': Result := Result + '&amp;';
+      '<': Result := Result + '&lt;';
+      '>': Result := Result + '&gt;';
+      '"': Result := Result + '&quot;';
+      #10: Result := Result + '&#10;';
+      #13: Result := Result + '&#13;';
+    else
+      Result := Result + S[I];
+    end;
+end;
+
+function SerializeNode(Node: TDOMNode): UnicodeString;
+var
+  Attrs: TDOMNamedNodeMap;
+  Count: LongWord;
+  I: Integer;
+  Attr, Child: TDOMNode;
+begin
+  Result := '';
+  if Node = nil then
+    Exit;
+  case Node.NodeType of
+    TEXT_NODE:
+      Result := XmlEscapeText(Node.NodeValue);
+    CDATA_SECTION_NODE:
+      Result := '<![CDATA[' + Node.NodeValue + ']]>';
+    ELEMENT_NODE:
+      begin
+        Result := '<' + Node.NodeName;
+        Attrs := TDOMElement(Node).Attributes;
+        if Attrs <> nil then
+        begin
+          Count := Attrs.Length;
+          for I := 0 to Integer(Count) - 1 do
+          begin
+            Attr := Attrs.Item[LongWord(I)];
+            if Attr = nil then
+              Continue;
+            Result := Result + ' ' + Attr.NodeName + '="' +
+              XmlEscapeAttr(Attr.NodeValue) + '"';
+          end;
+        end;
+        Child := Node.FirstChild;
+        if Child = nil then
+          Result := Result + '/>'
+        else
+        begin
+          Result := Result + '>';
+          while Child <> nil do
+          begin
+            Result := Result + SerializeNode(Child);
+            Child := Child.NextSibling;
+          end;
+          Result := Result + '</' + Node.NodeName + '>';
+        end;
+      end;
+  end;
+end;
+
+function IsKnownFb2Attr(const ALocal: UnicodeString): Boolean;
+begin
+  Result := (ALocal = 'id') or (ALocal = 'style') or (ALocal = 'lang') or
+    (ALocal = 'href') or (ALocal = 'type') or (ALocal = 'alt') or
+    (ALocal = 'title') or (ALocal = 'name') or (ALocal = 'value') or
+    (ALocal = 'match') or (ALocal = 'colspan') or (ALocal = 'rowspan') or
+    (ALocal = 'align') or (ALocal = 'valign') or (ALocal = 'create') or
+    (ALocal = 'price') or (ALocal = 'currency') or (ALocal = 'mode') or
+    (ALocal = 'include-all') or (ALocal = 'part') or
+    (ALocal = 'output-document-class') or (ALocal = 'info-type') or
+    (ALocal = 'content-type') or (ALocal = 'xmlns');
+end;
+
+procedure CaptureExtraAttrs(Elem: TDOMElement; Obj: TFb2Object);
+var
+  Attrs: TDOMNamedNodeMap;
+  Count: LongWord;
+  I: Integer;
+  Attr: TDOMNode;
+  Name: UnicodeString;
+begin
+  if (Elem = nil) or (Obj = nil) then
+    Exit;
+  Attrs := Elem.Attributes;
+  if Attrs = nil then
+    Exit;
+  Count := Attrs.Length;
+  for I := 0 to Integer(Count) - 1 do
+  begin
+    Attr := Attrs.Item[LongWord(I)];
+    if Attr = nil then
+      Continue;
+    Name := Attr.NodeName;
+    if IsKnownFb2Attr(LocalName(Name)) then
+      Continue;
+    Obj.AddExtraAttr(Name, Attr.NodeValue);
+  end;
 end;
 
 function ToAlignEnum(const S: UnicodeString): TAlign;
@@ -636,6 +760,28 @@ begin
   end;
 end;
 
+procedure TFb2Parser.CaptureBookRoot(Book: TFictionBook);
+var
+  N: TDOMNode;
+  Name: UnicodeString;
+begin
+  if (FRoot = nil) or (Book = nil) then
+    Exit;
+  CaptureExtraAttrs(FRoot, Book);
+  N := FRoot.FirstChild;
+  while N <> nil do
+  begin
+    if N.NodeType = ELEMENT_NODE then
+    begin
+      Name := LocalName(N.NodeName);
+      if (Name <> 'stylesheet') and (Name <> 'description') and
+         (Name <> 'body') and (Name <> 'binary') then
+        Book.AddExtraChild(SerializeNode(N));
+    end;
+    N := N.NextSibling;
+  end;
+end;
+
 function TFb2Parser.ParseBodies: TFb2ObjectList;
 var
   List: TList;
@@ -677,7 +823,9 @@ begin
       else if Name = 'custom-info' then
         Result.CustomInfos.Add(ParseCustomInfo(TDOMElement(N)))
       else if Name = 'output' then
-        Result.Outputs.Add(ParseOutput(TDOMElement(N)));
+        Result.Outputs.Add(ParseOutput(TDOMElement(N)))
+      else
+        Result.AddExtraChild(SerializeNode(N));
     end;
     N := N.NextSibling;
   end;
@@ -691,6 +839,7 @@ begin
   Result := TBody.Create;
   Result.Name := GetAttrQ(Elem, 'name');
   Result.Lang := GetXmlLang(Elem);
+  CaptureExtraAttrs(Elem, Result);
   N := Elem.FirstChild;
   while N <> nil do
   begin
@@ -704,7 +853,9 @@ begin
       else if Name = 'epigraph' then
         Result.Epigraphs.Add(ParseEpigraph(TDOMElement(N)))
       else if Name = 'section' then
-        Result.Sections.Add(ParseSection(TDOMElement(N)));
+        Result.Sections.Add(ParseSection(TDOMElement(N)))
+      else
+        Result.AddExtraChild(SerializeNode(N));
     end;
     N := N.NextSibling;
   end;
@@ -720,6 +871,7 @@ begin
   Result := TSection.Create;
   Result.Id := GetAttrQ(Elem, 'id');
   Result.Lang := GetXmlLang(Elem);
+  CaptureExtraAttrs(Elem, Result);
   { По XSD в шапке секции может быть только ОДНА картинка (слот image?).
     Первое <image> до annotation/контента/подсекций — «главная» картинка
     секции (Result.Image), все последующие — обычный блочный контент.
@@ -1092,7 +1244,9 @@ begin
     else if N.NodeType = ELEMENT_NODE then
     begin
       Name := LocalName(N.NodeName);
-      if IsStyleTag(Name) then
+      { Любой элемент разметки сохраняем как стилевой узел: известные теги
+        получают свои поля, неизвестные — passthrough (Tag + дети + атрибуты). }
+      if Name <> '' then
         Result.Add(ParseStyleNode(TDOMElement(N)));
     end;
     N := N.NextSibling;
@@ -1107,6 +1261,7 @@ begin
   Result := TStyleNode.Create(Name);
   FreeAndNil(Result.Children);
   Result.Children := ParseMarkup(Elem);
+  CaptureExtraAttrs(Elem, Result);
   if Name = 'style' then
     Result.StyleName := GetAttrQ(Elem, 'name')
   else if Name = 'a' then
@@ -1164,7 +1319,14 @@ begin
   else if Name = 'table' then
     Result := ParseTable(Elem)
   else if Name = 'image' then
-    Result := ParseImage(Elem);
+    Result := ParseImage(Elem)
+  else if Name <> '' then
+  begin
+    { Неизвестный блочный элемент: сохраняем сырой XML как есть (M4). }
+    Result := TUnknownBlock.Create;
+    TUnknownBlock(Result).TagName := Name;
+    TUnknownBlock(Result).RawXml := SerializeNode(Elem);
+  end;
 end;
 
 function TFb2Parser.ParseParagraph(Elem: TDOMElement): TParagraph;
@@ -1175,6 +1337,7 @@ begin
   Result.Id := GetAttrQ(Elem, 'id');
   Result.Style := GetAttrQ(Elem, 'style');
   Result.Lang := GetXmlLang(Elem);
+  CaptureExtraAttrs(Elem, Result);
 end;
 
 function TFb2Parser.ParseSubtitle(Elem: TDOMElement): TSubtitle;
@@ -1185,6 +1348,7 @@ begin
   Result.Id := GetAttrQ(Elem, 'id');
   Result.Style := GetAttrQ(Elem, 'style');
   Result.Lang := GetXmlLang(Elem);
+  CaptureExtraAttrs(Elem, Result);
 end;
 
 function TFb2Parser.ParseAnnotation(Elem: TDOMElement): TAnnotation;
@@ -1195,6 +1359,7 @@ begin
   Result := TAnnotation.Create;
   Result.Id := GetAttrQ(Elem, 'id');
   Result.Lang := GetXmlLang(Elem);
+  CaptureExtraAttrs(Elem, Result);
   N := Elem.FirstChild;
   while N <> nil do
   begin
@@ -1215,6 +1380,7 @@ var
 begin
   Result := TTitle.Create;
   Result.Lang := GetXmlLang(Elem);
+  CaptureExtraAttrs(Elem, Result);
   N := Elem.FirstChild;
   while N <> nil do
   begin
@@ -1224,7 +1390,9 @@ begin
       if Name = 'p' then
         Result.Items.Add(ParseParagraph(TDOMElement(N)))
       else if Name = 'empty-line' then
-        Result.Items.Add(TEmptyLine.Create);
+        Result.Items.Add(TEmptyLine.Create)
+      else
+        Result.AddExtraChild(SerializeNode(N));
     end;
     N := N.NextSibling;
   end;
@@ -1237,6 +1405,7 @@ var
 begin
   Result := TEpigraph.Create;
   Result.Id := GetAttrQ(Elem, 'id');
+  CaptureExtraAttrs(Elem, Result);
   N := Elem.FirstChild;
   while N <> nil do
   begin
@@ -1262,6 +1431,7 @@ var
 begin
   Result := TStanza.Create;
   Result.Lang := GetXmlLang(Elem);
+  CaptureExtraAttrs(Elem, Result);
   N := Elem.FirstChild;
   while N <> nil do
   begin
@@ -1273,7 +1443,9 @@ begin
       else if Name = 'subtitle' then
         Result.Subtitle := ParseSubtitle(TDOMElement(N))
       else if Name = 'v' then
-        Result.Verses.Add(ParseParagraph(TDOMElement(N)));
+        Result.Verses.Add(ParseParagraph(TDOMElement(N)))
+      else
+        Result.AddExtraChild(SerializeNode(N));
     end;
     N := N.NextSibling;
   end;
@@ -1287,6 +1459,7 @@ begin
   Result := TPoem.Create;
   Result.Id := GetAttrQ(Elem, 'id');
   Result.Lang := GetXmlLang(Elem);
+  CaptureExtraAttrs(Elem, Result);
   N := Elem.FirstChild;
   while N <> nil do
   begin
@@ -1304,7 +1477,9 @@ begin
       else if Name = 'text-author' then
         Result.TextAuthor.Add(ParseParagraph(TDOMElement(N)))
       else if Name = 'date' then
-        Result.Date := ParseDate(TDOMElement(N));
+        Result.Date := ParseDate(TDOMElement(N))
+      else
+        Result.AddExtraChild(SerializeNode(N));
     end;
     N := N.NextSibling;
   end;
@@ -1318,6 +1493,7 @@ begin
   Result := TCite.Create;
   Result.Id := GetAttrQ(Elem, 'id');
   Result.Lang := GetXmlLang(Elem);
+  CaptureExtraAttrs(Elem, Result);
   N := Elem.FirstChild;
   while N <> nil do
   begin
@@ -1349,6 +1525,7 @@ begin
   Result := TTable.Create;
   Result.Style := GetAttrQ(Elem, 'style');
   Result.Id := GetAttrQ(Elem, 'id');
+  CaptureExtraAttrs(Elem, Result);
   TrList := FindChildElements(Elem, 'tr');
   try
     for I := 0 to TrList.Count - 1 do
@@ -1376,6 +1553,7 @@ begin
             Cell.Id := GetAttrQ(CellElem, 'id');
             Cell.Lang := GetXmlLang(CellElem);
             Cell.IsHeader := (Name = 'th');
+            CaptureExtraAttrs(CellElem, Cell);
             Row.Cells.Add(Cell);
           end;
         end;
@@ -1396,6 +1574,7 @@ begin
   Result.Title := GetAttrQ(Elem, 'title');
   Result.Id := GetAttrQ(Elem, 'id');
   Result.XlinkType := GetXlinkType(Elem);
+  CaptureExtraAttrs(Elem, Result);
 end;
 
 { ===================== Простые элементы ===================== }
@@ -1405,6 +1584,7 @@ begin
   Result := TTextField.Create;
   Result.Value := ElementText(Elem);
   Result.Lang := GetXmlLang(Elem);
+  CaptureExtraAttrs(Elem, Result);
 end;
 
 function TFb2Parser.ParseDate(Elem: TDOMElement): TDateField;
@@ -1413,6 +1593,7 @@ begin
   Result.Value := ElementText(Elem);
   Result.DateValue := GetAttrQ(Elem, 'value');
   Result.Lang := GetXmlLang(Elem);
+  CaptureExtraAttrs(Elem, Result);
 end;
 
 { ===================== Автор, жанр, серия, обложка ===================== }
@@ -1424,6 +1605,7 @@ var
   I: Integer;
 begin
   Result := TAuthor.Create;
+  CaptureExtraAttrs(Elem, Result);
   Child := FindChildElement(Elem, 'first-name');
   if Child <> nil then Result.FirstName := ElementText(Child);
   Child := FindChildElement(Elem, 'middle-name');
@@ -1482,6 +1664,7 @@ begin
   Result.Href := GetHref(Elem);
   Result.Alt := GetAttrQ(Elem, 'alt');
   Result.XlinkType := GetXlinkType(Elem);
+  CaptureExtraAttrs(Elem, Result);
 end;
 
 function TFb2Parser.ParseCoverpage(Elem: TDOMElement): TCoverPage;
@@ -1507,6 +1690,7 @@ var
   Name: UnicodeString;
 begin
   Result := TTitleInfo.Create;
+  CaptureExtraAttrs(Elem, Result);
   N := Elem.FirstChild;
   while N <> nil do
   begin
@@ -1548,6 +1732,7 @@ var
   Ok: Boolean;
 begin
   Result := TDocumentInfo.Create;
+  CaptureExtraAttrs(Elem, Result);
   N := Elem.FirstChild;
   while N <> nil do
   begin
@@ -1590,6 +1775,7 @@ var
   Name: UnicodeString;
 begin
   Result := TPublishInfo.Create;
+  CaptureExtraAttrs(Elem, Result);
   N := Elem.FirstChild;
   while N <> nil do
   begin
@@ -1698,6 +1884,7 @@ begin
   Result := TStylesheet.Create;
   Result.SheetType := GetAttrQ(Elem, 'type');
   Result.Value := ElementText(Elem);
+  CaptureExtraAttrs(Elem, Result);
 end;
 
 function TFb2Parser.ParseBinaryElem(Elem: TDOMElement): TBinary;

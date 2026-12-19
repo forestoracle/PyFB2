@@ -577,25 +577,36 @@ class Fb2Parser:
         if elem.text and elem.text.strip():
             nodes.append(StyleNode(tag=TEXT_NODE, text=elem.text))
         for child in elem:
-            if self._local(child.tag) in STYLE_TAGS:
+            name = self._local(child.tag)
+            if name:
                 nodes.append(self._parse_style_node(child))
             if child.tail and child.tail.strip():
                 nodes.append(StyleNode(tag=TEXT_NODE, text=child.tail))
         return nodes
 
     def _parse_style_node(self, elem: ET.Element) -> StyleNode:
-        """Один элемент разметки styleType."""
+        """Один элемент разметки styleType (включая неизвестные inline-теги)."""
         name = self._local(elem.tag)
         node = StyleNode(tag=name)
         node.children = self._parse_markup(elem)
+        node.lang = elem.get(XML_LANG)
+        node.xlink_type = elem.get(XLINK_TYPE)
+        consumed = {XML_LANG, XLINK_TYPE}
         if name == "style":
             node.name = elem.get("name")
+            consumed.add("name")
         elif name == "a":
             node.href = elem.get(XLINK_HREF) or elem.get("href")
             node.link_type = elem.get("type")
+            consumed.update({XLINK_HREF, "href", "type"})
         elif name == "image":
             node.image_href = elem.get(XLINK_HREF)
             node.image_alt = elem.get("alt")
+            consumed.update({XLINK_HREF, "alt"})
+        node.extra_attrs = {
+            key: value for key, value in elem.attrib.items()
+            if key not in consumed
+        }
         return node
 
     # --- Блочные элементы, встречающиеся в title-info ---------------------

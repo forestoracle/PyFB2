@@ -39,7 +39,7 @@
 interface
 
 uses
-  Classes, SysUtils, DOM, XMLWrite,
+  Classes, SysUtils, DOM, XMLWrite, XMLRead,
   fb2_structures;
 
 const
@@ -64,6 +64,9 @@ type
     procedure AddXlinkType(AElement: TDOMElement; const AValue: UnicodeString);
     procedure AddXmlLang(AElement: TDOMElement; const AValue: UnicodeString);
     procedure FillParagraphAttrs(Elem: TDOMElement; P: TParagraph);
+    procedure AppendExtras(Elem: TDOMElement; Obj: TFb2Object);
+    procedure AppendRawFragment(Elem: TDOMElement; const AXml: UnicodeString);
+    function ParseRawElement(const AXml: UnicodeString): TDOMElement;
     function DocumentToBytes(Doc: TXMLDocument): TBytes;
     function DocumentToString(Doc: TXMLDocument): UnicodeString;
 
@@ -248,6 +251,120 @@ begin
   AddAttr(Elem, 'id', P.Id);
   AddAttr(Elem, 'style', P.Style);
   AddXmlLang(Elem, P.Lang);
+  AppendExtras(Elem, P);
+end;
+
+{ ===================== Passthrough неизвестного XML (M4) ===================== }
+
+procedure TFb2Writer.AppendRawFragment(Elem: TDOMElement; const AXml: UnicodeString);
+var
+  Doc: TXMLDocument;
+  Stream: TMemoryStream;
+  Raw: RawByteString;
+  Wrapped: UnicodeString;
+  Child, Copy: TDOMNode;
+begin
+  if (Elem = nil) or (AXml = '') then
+    Exit;
+  Wrapped := '<fb2raw xmlns="' + NS_FB + '" xmlns:xlink="' + NS_XLINK + '">' +
+    AXml + '</fb2raw>';
+  Raw := UTF8Encode(Wrapped);
+  Stream := TMemoryStream.Create;
+  Doc := nil;
+  try
+    try
+      if Raw <> '' then
+        Stream.WriteBuffer(Raw[1], Length(Raw));
+      Stream.Position := 0;
+      ReadXMLFile(Doc, Stream);
+      if (Doc <> nil) and (Doc.DocumentElement <> nil) then
+      begin
+        Child := Doc.DocumentElement.FirstChild;
+        while Child <> nil do
+        begin
+          Copy := Child.CloneNode(True, FDoc);
+          if Copy <> nil then
+            Elem.AppendChild(Copy);
+          Child := Child.NextSibling;
+        end;
+      end;
+    except
+      { Некорректный passthrough-фрагмент не должен срывать сохранение книги. }
+    end;
+  finally
+    Doc.Free;
+    Stream.Free;
+  end;
+end;
+
+function TFb2Writer.ParseRawElement(const AXml: UnicodeString): TDOMElement;
+var
+  Doc: TXMLDocument;
+  Stream: TMemoryStream;
+  Raw: RawByteString;
+  Wrapped: UnicodeString;
+  Child: TDOMNode;
+begin
+  Result := nil;
+  if AXml = '' then
+    Exit;
+  Wrapped := '<fb2raw xmlns="' + NS_FB + '" xmlns:xlink="' + NS_XLINK + '">' +
+    AXml + '</fb2raw>';
+  Raw := UTF8Encode(Wrapped);
+  Stream := TMemoryStream.Create;
+  Doc := nil;
+  try
+    try
+      if Raw <> '' then
+        Stream.WriteBuffer(Raw[1], Length(Raw));
+      Stream.Position := 0;
+      ReadXMLFile(Doc, Stream);
+      if (Doc <> nil) and (Doc.DocumentElement <> nil) then
+      begin
+        Child := Doc.DocumentElement.FirstChild;
+        while Child <> nil do
+        begin
+          if Child.NodeType = ELEMENT_NODE then
+          begin
+            Child := Child.CloneNode(True, FDoc);
+            Result := TDOMElement(Child);
+            Break;
+          end;
+          Child := Child.NextSibling;
+        end;
+      end;
+    except
+      Result := nil;
+    end;
+  finally
+    Doc.Free;
+    Stream.Free;
+  end;
+end;
+
+procedure TFb2Writer.AppendExtras(Elem: TDOMElement; Obj: TFb2Object);
+var
+  I: Integer;
+  Name, Value: UnicodeString;
+begin
+  if (Elem = nil) or (Obj = nil) then
+    Exit;
+  if Obj.ExtraAttrs <> nil then
+    for I := 0 to Obj.ExtraAttrs.Count - 1 do
+    begin
+      Name := Obj.ExtraAttrName(I);
+      Value := Obj.ExtraAttrValue(I);
+      if Name = '' then
+        Continue;
+      try
+        Elem.SetAttribute(Name, Value);
+      except
+        { Неподдерживаемое имя атрибута — пропускаем. }
+      end;
+    end;
+  if Obj.ExtraChildren <> nil then
+    for I := 0 to Obj.ExtraChildren.Count - 1 do
+      AppendRawFragment(Elem, Obj.ExtraChildren[I]);
 end;
 
 { textFieldType: текст + необязательный xml:lang. }
@@ -259,6 +376,7 @@ begin
   begin
     AddText(Result, Field.Value);
     AddXmlLang(Result, Field.Lang);
+    AppendExtras(Result, Field);
   end;
 end;
 
@@ -562,6 +680,7 @@ begin
 
   for I := 0 to Body.Sections.Count - 1 do
     Result.AppendChild(BuildSection(TSection(Body.Sections[I])));
+  AppendExtras(Result, Body);
 end;
 
 function TFb2Writer.BuildSection(Section: TSection): TDOMElement;
@@ -616,6 +735,7 @@ begin
     for I := 0 to Section.Sections.Count - 1 do
       Result.AppendChild(BuildSection(TSection(Section.Sections[I])));
   end;
+  AppendExtras(Result, Section);
 end;
 
 function TFb2Writer.BuildBlock(Block: TFb2Object): TDOMElement;
@@ -626,7 +746,10 @@ begin
   else if Block is TSubtitle then
     Result := BuildSubtitle(TSubtitle(Block))
   else if Block is TEmptyLine then
-    Result := NewElement('empty-line')
+  begin
+    Result := NewElement('empty-line');
+    AppendExtras(Result, Block);
+  end
   else if Block is TImage then
     Result := BuildImage(TImage(Block))
   else if Block is TCite then
@@ -636,7 +759,9 @@ begin
   else if Block is TPoem then
     Result := BuildPoem(TPoem(Block))
   else if Block is TEpigraph then
-    Result := BuildEpigraph(TEpigraph(Block));
+    Result := BuildEpigraph(TEpigraph(Block))
+  else if Block is TUnknownBlock then
+    Result := ParseRawElement(TUnknownBlock(Block).RawXml);
 end;
 
 function TFb2Writer.BuildParagraph(P: TParagraph): TDOMElement;
@@ -653,6 +778,7 @@ begin
   AddAttr(Result, 'id', S.Id);
   AddAttr(Result, 'style', S.Style);
   AddXmlLang(Result, S.Lang);
+  AppendExtras(Result, S);
   AppendStyle(Result, S.Content);
 end;
 
@@ -676,6 +802,7 @@ begin
     else if Item is TEmptyLine then
       AddElement(Result, 'empty-line');
   end;
+  AppendExtras(Result, T);
 end;
 
 function TFb2Writer.BuildImage(I: TImage): TDOMElement;
@@ -686,6 +813,7 @@ begin
   AddAttr(Result, 'alt', I.Alt);
   AddAttr(Result, 'title', I.Title);
   AddAttr(Result, 'id', I.Id);
+  AppendExtras(Result, I);
 end;
 
 function TFb2Writer.BuildCite(C: TCite): TDOMElement;
@@ -704,6 +832,7 @@ begin
   end;
   for I := 0 to C.TextAuthor.Count - 1 do
     Result.AppendChild(BuildTextAuthor(TParagraph(C.TextAuthor[I])));
+  AppendExtras(Result, C);
 end;
 
 function TFb2Writer.BuildTable(T: TTable): TDOMElement;
@@ -723,6 +852,7 @@ begin
     Tr := AddElement(Result, 'tr');
     if Row.Align <> alNone then
       AddAttr(Tr, 'align', AlignText(Row.Align));
+    AppendExtras(Tr, Row);
     for C := 0 to Row.Cells.Count - 1 do
     begin
       Cell := TTableCell(Row.Cells[C]);
@@ -741,9 +871,11 @@ begin
       AddAttr(Td, 'style', Cell.Style);
       AddAttr(Td, 'id', Cell.Id);
       AddXmlLang(Td, Cell.Lang);
+      AppendExtras(Td, Cell);
       AppendStyle(Td, Cell.Children);
     end;
   end;
+  AppendExtras(Result, T);
 end;
 
 function TFb2Writer.BuildPoem(P: TPoem): TDOMElement;
@@ -775,6 +907,7 @@ begin
 
   if P.Date <> nil then
     Result.AppendChild(BuildDateField('date', P.Date));
+  AppendExtras(Result, P);
 end;
 
 function TFb2Writer.BuildStanza(S: TStanza): TDOMElement;
@@ -796,6 +929,7 @@ begin
     FillParagraphAttrs(V, TParagraph(S.Verses[I]));
     AppendStyle(V, TParagraph(S.Verses[I]).Content);
   end;
+  AppendExtras(Result, S);
 end;
 
 function TFb2Writer.BuildEpigraph(E: TEpigraph): TDOMElement;
@@ -813,6 +947,7 @@ begin
   end;
   for I := 0 to E.TextAuthor.Count - 1 do
     Result.AppendChild(BuildTextAuthor(TParagraph(E.TextAuthor[I])));
+  AppendExtras(Result, E);
 end;
 
 function TFb2Writer.BuildTextAuthor(P: TParagraph): TDOMElement;
@@ -828,6 +963,7 @@ begin
   AddAttr(Result, 'content-type', B.ContentType);
   AddAttr(Result, 'id', B.Id);
   AddText(Result, B.Data);
+  AppendExtras(Result, B);
 end;
 
 { ===================== Разметка (mixed-контент) ===================== }
@@ -864,6 +1000,7 @@ begin
     AddXlink(Result, Node.ImageHref);
     AddXlinkType(Result, Node.XlinkType);
     AddAttr(Result, 'alt', Node.ImageAlt);
+    AppendExtras(Result, Node);
     Exit;
   end;
 
@@ -874,6 +1011,7 @@ begin
     AddXlinkType(Result, Node.XlinkType);
     AddAttr(Result, 'type', Node.LinkType);
     AddXmlLang(Result, Node.Lang);
+    AppendExtras(Result, Node);
     AppendStyle(Result, Node.Children);
     Exit;
   end;
@@ -886,6 +1024,16 @@ begin
     if Node.Tag = 'style' then
       AddAttr(Result, 'name', Node.StyleName);
     AddXmlLang(Result, Node.Lang);
+    AppendExtras(Result, Node);
+    AppendStyle(Result, Node.Children);
+    Exit;
+  end;
+
+  { Неизвестный inline-элемент: passthrough тега, атрибутов и содержимого. }
+  if (Node.Tag <> '') and (Node.Tag <> TEXT_NODE_NAME) then
+  begin
+    Result := NewElement(Node.Tag);
+    AppendExtras(Result, Node);
     AppendStyle(Result, Node.Children);
   end;
 end;
@@ -1074,6 +1222,7 @@ begin
 
       for I := 0 to Book.Binaries.Count - 1 do
         FRoot.AppendChild(BuildBinary(TBinary(Book.Binaries[I])));
+      AppendExtras(FRoot, Book);
     end;
 
     Result := FDoc;

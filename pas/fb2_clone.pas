@@ -78,7 +78,9 @@ begin
   CopyStyleFields(Src, Result);
 end;
 
-function CloneObject(Obj: TFb2Object): TFb2Object;
+function CloneObjectBare(Obj: TFb2Object): TFb2Object; forward;
+
+function CloneObjectBare(Obj: TFb2Object): TFb2Object;
 var
   R: TFb2Object;
 begin
@@ -211,6 +213,14 @@ begin
   if Obj is TEmptyLine then
   begin
     R := TEmptyLine.Create;
+    Exit(R);
+  end;
+
+  if Obj is TUnknownBlock then
+  begin
+    R := TUnknownBlock.Create;
+    TUnknownBlock(R).TagName := TUnknownBlock(Obj).TagName;
+    TUnknownBlock(R).RawXml := TUnknownBlock(Obj).RawXml;
     Exit(R);
   end;
 
@@ -484,6 +494,27 @@ begin
     SetObjList(TFictionBook(R).Binaries, TFictionBook(Obj).Binaries);
     Exit(R);
   end;
+end;
+
+procedure CopyExtras(Src, Dst: TFb2Object);
+begin
+  if Src.ExtraAttrs <> nil then
+  begin
+    FreeAndNil(Dst.ExtraAttrs);
+    Dst.ExtraAttrs := CloneTextList(Src.ExtraAttrs);
+  end;
+  if Src.ExtraChildren <> nil then
+  begin
+    FreeAndNil(Dst.ExtraChildren);
+    Dst.ExtraChildren := CloneTextList(Src.ExtraChildren);
+  end;
+end;
+
+function CloneObject(Obj: TFb2Object): TFb2Object;
+begin
+  Result := CloneObjectBare(Obj);
+  if (Result <> nil) and (Obj <> nil) then
+    CopyExtras(Obj, Result);
 end;
 
 end.

@@ -53,6 +53,9 @@ procedure InlineApplyStyle(Nodes: TFb2ObjectList; Pos, Len: Integer;
 { Снять стиль ATag с диапазона (AStyleName сужает <style> до конкретного имени). }
 procedure InlineRemoveStyle(Nodes: TFb2ObjectList; Pos, Len: Integer;
   const ATag: UnicodeString; const AStyleName: UnicodeString = '');
+{ Узел разметки, содержащий позицию Pos (0-based в плоском тексте): текст,
+  стиль или image; nil — позиция вне диапазона. }
+function InlineNodeAt(Nodes: TFb2ObjectList; Pos: Integer): TStyleNode;
 
 implementation
 
@@ -86,6 +89,47 @@ begin
     Result := 1
   else if SN.Children <> nil then
     Result := InlineLength(SN.Children);
+end;
+
+function InlineNodeAt(Nodes: TFb2ObjectList; Pos: Integer): TStyleNode;
+var
+  I, L: Integer;
+  SN, Sub: TStyleNode;
+begin
+  Result := nil;
+  if (Nodes = nil) or (Pos < 0) then
+    Exit;
+  for I := 0 to Nodes.Count - 1 do
+  begin
+    if not (Nodes[I] is TStyleNode) then
+      Continue;
+    SN := TStyleNode(Nodes[I]);
+    if SN.Tag = TEXT_NODE_NAME then
+    begin
+      L := Length(SN.Text);
+      if Pos < L then
+        Exit(SN);
+      Dec(Pos, L);
+    end
+    else if SN.Tag = 'image' then
+    begin
+      if Pos < 1 then
+        Exit(SN);
+      Dec(Pos, 1);
+    end
+    else
+    begin
+      L := InlineLength(SN.Children);
+      if Pos < L then
+      begin
+        Sub := InlineNodeAt(SN.Children, Pos);
+        if Sub <> nil then
+          Exit(Sub);
+        Exit(SN);
+      end;
+      Dec(Pos, L);
+    end;
+  end;
 end;
 
 function InlineLength(Nodes: TFb2ObjectList): Integer;

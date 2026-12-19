@@ -17,6 +17,7 @@ function EditContainerBlock(ADoc: TFb2Document;
 function EditPoemBlock(ADoc: TFb2Document; APoem: TPoem): Boolean;
 function EditTableBlock(ADoc: TFb2Document; ATable: TTable): Boolean;
 function EditImageBlock(ADoc: TFb2Document; AImage: TImage): Boolean;
+function EditCoverBlock(ADoc: TFb2Document): Boolean;
 
 implementation
 
@@ -70,6 +71,8 @@ begin
     Result := '[Таблица]'
   else if Item is TImage then
     Result := '[Картинка]'
+  else if Item is TUnknownBlock then
+    Result := '[Неизвестный элемент: ' + TUnknownBlock(Item).TagName + ']'
   else
     Result := '[Блок]';
 end;
@@ -84,16 +87,23 @@ type
     FMemo: TMemo;
     FAuthors: TMemo;
     FListItems: TList;
+    FBtnOpen: TButton;
+    FBtnAddCite: TButton;
     procedure BuildUi;
     function Items: TFb2ObjectList;
     function CurrentItem: TFb2Object;
     procedure ReloadList(ASelect: Integer);
     procedure ShowItem;
+    procedure UpdateButtons;
     procedure ListClick(Sender: TObject);
     procedure MemoChange(Sender: TObject);
     procedure AddP(Sender: TObject);
     procedure AddSub(Sender: TObject);
     procedure AddEmpty(Sender: TObject);
+    procedure AddPoem(Sender: TObject);
+    procedure AddTable(Sender: TObject);
+    procedure AddCite(Sender: TObject);
+    procedure OpenItem(Sender: TObject);
     procedure DelClick(Sender: TObject);
     procedure UpClick(Sender: TObject);
     procedure DownClick(Sender: TObject);
@@ -151,8 +161,8 @@ var
 begin
   W := ClientWidth;
   H := ClientHeight;
-  NewLabel(Self, Self, 'Элементы (p / subtitle / empty-line):', 8, 8);
-  ListH := H - 28 - 44 - 170;
+  NewLabel(Self, Self, 'Элементы (p / subtitle / poem / table):', 8, 8);
+  ListH := H - 28 - 70 - 170;
   FList := TListBox.Create(Self);
   FList.Parent := Self;
   FList.SetBounds(8, 28, 220, ListH);
@@ -165,14 +175,21 @@ begin
   NewButton(Self, Self, 'Удалить', 112, BtnY + 30, 58, @DelClick);
   NewButton(Self, Self, '↑', 174, BtnY + 30, 28, @UpClick);
   NewButton(Self, Self, '↓', 204, BtnY + 30, 24, @DownClick);
+  NewButton(Self, Self, '+ Стихи', 8, BtnY + 60, 56, @AddPoem);
+  NewButton(Self, Self, '+ Табл.', 68, BtnY + 60, 54, @AddTable);
+  FBtnAddCite := NewButton(Self, Self, '+ Цитата', 126, BtnY + 60, 62,
+    @AddCite);
+  FBtnAddCite.Visible := FContainer is TEpigraph;
+  FBtnOpen := NewButton(Self, Self, 'Открыть…', 192, BtnY + 60, 64,
+    @OpenItem);
 
   NewLabel(Self, Self, 'Текст выбранного элемента:', 236, 8);
   FMemo := NewMemo(Self, Self, 236, 28, W - 244, ListH);
   FMemo.OnChange := @MemoChange;
 
   NewLabel(Self, Self, 'Авторы (text-author, по одному в строке):',
-    8, 28 + ListH + 68);
-  FAuthors := NewMemo(Self, Self, 8, 28 + ListH + 88, W - 16, 72);
+    8, BtnY + 92);
+  FAuthors := NewMemo(Self, Self, 8, BtnY + 112, W - 16, 72);
 
   Btn := NewButton(Self, Self, 'OK', W - 190, H - 34, 85, @OkClick);
   Btn.ModalResult := mrNone;
@@ -225,6 +242,7 @@ begin
     FUpdating := False;
   end;
   ShowItem;
+  UpdateButtons;
 end;
 
 procedure TfrmFb2ContainerEditor.ShowItem;
@@ -265,6 +283,16 @@ begin
   if FUpdating then
     Exit;
   ShowItem;
+  UpdateButtons;
+end;
+
+procedure TfrmFb2ContainerEditor.UpdateButtons;
+var
+  Item: TFb2Object;
+begin
+  Item := CurrentItem;
+  if FBtnOpen <> nil then
+    FBtnOpen.Enabled := (Item is TPoem) or (Item is TTable) or (Item is TCite);
 end;
 
 procedure TfrmFb2ContainerEditor.MemoChange(Sender: TObject);
@@ -326,6 +354,64 @@ begin
     Exit;
   List := Items;
   ReloadList(List.IndexOf(Item));
+end;
+
+procedure TfrmFb2ContainerEditor.AddPoem(Sender: TObject);
+var
+  Item: TFb2Object;
+  List: TFb2ObjectList;
+begin
+  Item := FDoc.AddContainerBlock(FContainer, 'poem', CurrentItem, '');
+  if Item = nil then
+    Exit;
+  List := Items;
+  ReloadList(List.IndexOf(Item));
+end;
+
+procedure TfrmFb2ContainerEditor.AddTable(Sender: TObject);
+var
+  Item: TFb2Object;
+  List: TFb2ObjectList;
+begin
+  Item := FDoc.AddContainerBlock(FContainer, 'table', CurrentItem, '');
+  if Item = nil then
+    Exit;
+  List := Items;
+  ReloadList(List.IndexOf(Item));
+end;
+
+procedure TfrmFb2ContainerEditor.AddCite(Sender: TObject);
+var
+  Item: TFb2Object;
+  List: TFb2ObjectList;
+begin
+  if not (FContainer is TEpigraph) then
+    Exit;
+  Item := FDoc.AddContainerBlock(FContainer, 'cite', CurrentItem, '');
+  if Item = nil then
+    Exit;
+  List := Items;
+  ReloadList(List.IndexOf(Item));
+end;
+
+procedure TfrmFb2ContainerEditor.OpenItem(Sender: TObject);
+var
+  Item: TFb2Object;
+  Idx: Integer;
+begin
+  Item := CurrentItem;
+  if Item = nil then
+    Exit;
+  Idx := FList.ItemIndex;
+  if Item is TPoem then
+    EditPoemBlock(FDoc, TPoem(Item))
+  else if Item is TTable then
+    EditTableBlock(FDoc, TTable(Item))
+  else if Item is TCite then
+    EditContainerBlock(FDoc, TCite(Item))
+  else
+    Exit;
+  ReloadList(Idx);
 end;
 
 procedure TfrmFb2ContainerEditor.DelClick(Sender: TObject);
@@ -398,6 +484,8 @@ type
     FPoem: TPoem;
     FUpdating: Boolean;
     FEditTitle, FEditDate, FEditDateIso: TEdit;
+    FEditSubtitle: TEdit;
+    FBtnEpigraphs: TButton;
     FList: TListBox;
     FMemo: TMemo;
     FAuthors: TMemo;
@@ -408,11 +496,32 @@ type
     procedure LoadStanzaMemo;
     procedure ListClick(Sender: TObject);
     procedure MemoChange(Sender: TObject);
+    procedure SubtitleChange(Sender: TObject);
+    procedure EpigraphsClick(Sender: TObject);
     procedure AddStanza(Sender: TObject);
     procedure DelStanza(Sender: TObject);
     procedure UpStanza(Sender: TObject);
     procedure DownStanza(Sender: TObject);
     procedure OkClick(Sender: TObject);
+  public
+    constructor CreateEditor(AOwner: TComponent; ADoc: TFb2Document;
+      APoem: TPoem);
+    destructor Destroy; override;
+  end;
+
+  TfrmFb2PoemEpigraphs = class(TForm)
+  private
+    FDoc: TFb2Document;
+    FPoem: TPoem;
+    FList: TListBox;
+    FItems: TList;
+    procedure BuildUi;
+    procedure Reload(ASelect: Integer);
+    function Current: TEpigraph;
+    procedure AddClick(Sender: TObject);
+    procedure DelClick(Sender: TObject);
+    procedure EditClick(Sender: TObject);
+    procedure CloseClick(Sender: TObject);
   public
     constructor CreateEditor(AOwner: TComponent; ADoc: TFb2Document;
       APoem: TPoem);
@@ -462,6 +571,7 @@ begin
   Position := poScreenCenter;
   BuildUi;
   FEditTitle.Text := UTF8Encode(TitlePlain(FPoem.Title));
+  FBtnEpigraphs.Caption := 'Эпиграфы (' + IntToStr(FPoem.Epigraphs.Count) + ')…';
   if FPoem.Date <> nil then
   begin
     FEditDate.Text := UTF8Encode(FPoem.Date.Value);
@@ -495,20 +605,28 @@ begin
   NewLabel(Self, Self, 'Заголовок:', 8, 8);
   FEditTitle := TEdit.Create(Self);
   FEditTitle.Parent := Self;
-  FEditTitle.SetBounds(8, 26, W - 16, 24);
+  FEditTitle.SetBounds(8, 26, W - 256, 24);
+  FBtnEpigraphs := NewButton(Self, Self, 'Эпиграфы…', W - 240, 26, 232,
+    @EpigraphsClick);
 
-  MidH := H - 54 - 220;
-  NewLabel(Self, Self, 'Строфы:', 8, 56);
+  MidH := H - 84 - 220;
+  NewLabel(Self, Self, 'Строфы:', 8, 86);
   FList := TListBox.Create(Self);
   FList.Parent := Self;
-  FList.SetBounds(8, 76, 200, MidH - 22);
+  FList.SetBounds(8, 106, 200, MidH - 22);
   FList.OnClick := @ListClick;
 
-  NewLabel(Self, Self, 'Строки строфы (одна строка — один стих):', 216, 56);
-  FMemo := NewMemo(Self, Self, 216, 76, W - 224, MidH - 22);
+  NewLabel(Self, Self, 'Подзаголовок строфы:', 216, 86);
+  FEditSubtitle := TEdit.Create(Self);
+  FEditSubtitle.Parent := Self;
+  FEditSubtitle.SetBounds(216, 104, W - 224, 24);
+  FEditSubtitle.OnChange := @SubtitleChange;
+
+  NewLabel(Self, Self, 'Строки строфы (одна строка — один стих):', 216, 132);
+  FMemo := NewMemo(Self, Self, 216, 150, W - 224, MidH - 66);
   FMemo.OnChange := @MemoChange;
 
-  BtnY := 76 + (MidH - 22) + 6;
+  BtnY := 106 + (MidH - 22) + 6;
   NewButton(Self, Self, '+ Строфа', 8, BtnY, 78, @AddStanza);
   NewButton(Self, Self, 'Удалить', 90, BtnY, 56, @DelStanza);
   NewButton(Self, Self, '↑', 150, BtnY, 26, @UpStanza);
@@ -583,9 +701,16 @@ begin
     begin
       FMemo.Text := '';
       FMemo.ReadOnly := True;
+      FEditSubtitle.Text := '';
+      FEditSubtitle.Enabled := False;
       Exit;
     end;
     FMemo.ReadOnly := False;
+    FEditSubtitle.Enabled := True;
+    if FCurrentStanza.Subtitle <> nil then
+      FEditSubtitle.Text := UTF8Encode(InlineText(FCurrentStanza.Subtitle.Content))
+    else
+      FEditSubtitle.Text := '';
     S := '';
     for I := 0 to FCurrentStanza.Verses.Count - 1 do
       if FCurrentStanza.Verses[I] is TParagraph then
@@ -617,6 +742,37 @@ begin
   Idx := FList.ItemIndex;
   if (Idx >= 0) and (Idx < FList.Items.Count) then
     FList.Items[Idx] := UTF8Encode(StanzaCaption(FCurrentStanza, Idx));
+end;
+
+procedure TfrmFb2PoemEditor.SubtitleChange(Sender: TObject);
+var
+  S: UnicodeString;
+begin
+  if FUpdating or (FCurrentStanza = nil) then
+    Exit;
+  S := UTF8ToString(FEditSubtitle.Text);
+  if S = '' then
+  begin
+    if FCurrentStanza.Subtitle <> nil then
+      FDoc.DeleteContainerItem(FCurrentStanza, FCurrentStanza.Subtitle);
+  end
+  else if FCurrentStanza.Subtitle = nil then
+    FDoc.AddContainerBlock(FCurrentStanza, 'subtitle', nil, S)
+  else
+    FDoc.SetSubtitleText(FCurrentStanza.Subtitle, S);
+end;
+
+procedure TfrmFb2PoemEditor.EpigraphsClick(Sender: TObject);
+var
+  F: TfrmFb2PoemEpigraphs;
+begin
+  F := TfrmFb2PoemEpigraphs.CreateEditor(Application, FDoc, FPoem);
+  try
+    F.ShowModal;
+  finally
+    F.Free;
+  end;
+  FBtnEpigraphs.Caption := 'Эпиграфы (' + IntToStr(FPoem.Epigraphs.Count) + ')…';
 end;
 
 procedure TfrmFb2PoemEditor.AddStanza(Sender: TObject);
@@ -685,6 +841,129 @@ begin
   finally
     F.Free;
   end;
+end;
+
+constructor TfrmFb2PoemEpigraphs.CreateEditor(AOwner: TComponent;
+  ADoc: TFb2Document; APoem: TPoem);
+begin
+  inherited CreateNew(AOwner);
+  FDoc := ADoc;
+  FPoem := APoem;
+  FItems := TList.Create;
+  BorderStyle := bsDialog;
+  Caption := 'Эпиграфы стихотворения';
+  Width := 520;
+  Height := 340;
+  Position := poScreenCenter;
+  BuildUi;
+  Reload(0);
+end;
+
+destructor TfrmFb2PoemEpigraphs.Destroy;
+begin
+  FreeAndNil(FItems);
+  inherited Destroy;
+end;
+
+procedure TfrmFb2PoemEpigraphs.BuildUi;
+var
+  W, H: Integer;
+  Btn: TButton;
+begin
+  W := ClientWidth;
+  H := ClientHeight;
+  FList := TListBox.Create(Self);
+  FList.Parent := Self;
+  FList.SetBounds(8, 8, W - 16, H - 70);
+
+  Btn := NewButton(Self, Self, '+ Эпиграф', 8, H - 52, 100, @AddClick);
+  Btn := NewButton(Self, Self, 'Редактировать…', 114, H - 52, 120,
+    @EditClick);
+  Btn := NewButton(Self, Self, 'Удалить', 240, H - 52, 80, @DelClick);
+  Btn := NewButton(Self, Self, 'Готово', W - 100, H - 52, 92,
+    @CloseClick);
+  Btn.ModalResult := mrOk;
+end;
+
+procedure TfrmFb2PoemEpigraphs.Reload(ASelect: Integer);
+var
+  I: Integer;
+begin
+  FList.Items.BeginUpdate;
+  try
+    FList.Items.Clear;
+    FItems.Clear;
+    for I := 0 to FPoem.Epigraphs.Count - 1 do
+      if FPoem.Epigraphs[I] is TEpigraph then
+      begin
+        FItems.Add(FPoem.Epigraphs[I]);
+        FList.Items.Add(UTF8Encode(ItemCaption(FPoem.Epigraphs[I])));
+      end;
+  finally
+    FList.Items.EndUpdate;
+  end;
+  if (ASelect < 0) and (FList.Items.Count > 0) then
+    ASelect := 0;
+  if ASelect >= FList.Items.Count then
+    ASelect := FList.Items.Count - 1;
+  FList.ItemIndex := ASelect;
+end;
+
+function TfrmFb2PoemEpigraphs.Current: TEpigraph;
+var
+  Idx: Integer;
+begin
+  Result := nil;
+  Idx := FList.ItemIndex;
+  if (Idx >= 0) and (Idx < FItems.Count) then
+    Result := TEpigraph(FItems[Idx]);
+end;
+
+procedure TfrmFb2PoemEpigraphs.AddClick(Sender: TObject);
+var
+  Item: TFb2Object;
+begin
+  Item := FDoc.AddContainerBlock(FPoem, 'epigraph', nil, '');
+  if Item = nil then
+    Exit;
+  Reload(FPoem.Epigraphs.IndexOf(Item));
+  EditContainerBlock(FDoc, Item);
+  Reload(FPoem.Epigraphs.IndexOf(Item));
+end;
+
+procedure TfrmFb2PoemEpigraphs.DelClick(Sender: TObject);
+var
+  E: TEpigraph;
+  Idx: Integer;
+begin
+  E := Current;
+  if E = nil then
+    Exit;
+  Idx := FList.ItemIndex;
+  if FDoc.DeleteContainerItem(FPoem, E) then
+  begin
+    if Idx >= FList.Items.Count - 1 then
+      Dec(Idx);
+    Reload(Idx);
+  end;
+end;
+
+procedure TfrmFb2PoemEpigraphs.EditClick(Sender: TObject);
+var
+  E: TEpigraph;
+  Idx: Integer;
+begin
+  E := Current;
+  if E = nil then
+    Exit;
+  Idx := FList.ItemIndex;
+  EditContainerBlock(FDoc, E);
+  Reload(Idx);
+end;
+
+procedure TfrmFb2PoemEpigraphs.CloseClick(Sender: TObject);
+begin
+  ModalResult := mrOk;
 end;
 
 type
@@ -996,6 +1275,150 @@ begin
   if (ADoc = nil) or (AImage = nil) then
     Exit;
   F := TfrmFb2ImageEditor.CreateEditor(Application, ADoc, AImage);
+  try
+    Result := F.ShowModal = mrOk;
+  finally
+    F.Free;
+  end;
+end;
+
+type
+  TfrmFb2CoverEditor = class(TForm)
+  private
+    FDoc: TFb2Document;
+    FCombo: TComboBox;
+    FEditAlt: TEdit;
+    FStatus: TLabel;
+    procedure BuildUi;
+    procedure LoadBinaries;
+    procedure FromFileClick(Sender: TObject);
+    procedure ClearClick(Sender: TObject);
+    procedure OkClick(Sender: TObject);
+  public
+    constructor CreateEditor(AOwner: TComponent; ADoc: TFb2Document);
+  end;
+
+constructor TfrmFb2CoverEditor.CreateEditor(AOwner: TComponent;
+  ADoc: TFb2Document);
+var
+  TI: TTitleInfo;
+  Img: TInlineImage;
+begin
+  inherited CreateNew(AOwner);
+  FDoc := ADoc;
+  BorderStyle := bsDialog;
+  Caption := 'Обложка книги';
+  Width := 540;
+  Height := 280;
+  Position := poScreenCenter;
+  BuildUi;
+  LoadBinaries;
+  if (FDoc.Book <> nil) and (FDoc.Book.Description <> nil) and
+     (FDoc.Book.Description.TitleInfo <> nil) then
+  begin
+    TI := FDoc.Book.Description.TitleInfo;
+    if (TI.Coverpage <> nil) and (TI.Coverpage.Images.Count > 0) and
+       (TI.Coverpage.Images[0] is TInlineImage) then
+    begin
+      Img := TInlineImage(TI.Coverpage.Images[0]);
+      FCombo.Text := UTF8Encode(Img.Href);
+      FEditAlt.Text := UTF8Encode(Img.Alt);
+    end;
+  end;
+end;
+
+procedure TfrmFb2CoverEditor.BuildUi;
+var
+  W, H: Integer;
+  Btn: TButton;
+begin
+  W := ClientWidth;
+  H := ClientHeight;
+  NewLabel(Self, Self, 'Обложка (href #id бинарника; пусто — без обложки):',
+    8, 8);
+  FCombo := TComboBox.Create(Self);
+  FCombo.Parent := Self;
+  FCombo.SetBounds(8, 28, W - 16, 24);
+  NewButton(Self, Self, 'Из файла…', 8, 60, 110, @FromFileClick);
+  NewButton(Self, Self, 'Убрать обложку', 124, 60, 130, @ClearClick);
+
+  NewLabel(Self, Self, 'Alt:', 8, 98);
+  FEditAlt := TEdit.Create(Self);
+  FEditAlt.Parent := Self;
+  FEditAlt.SetBounds(8, 118, W - 16, 24);
+  FStatus := NewLabel(Self, Self, '', 8, H - 76);
+
+  Btn := NewButton(Self, Self, 'OK', W - 190, H - 34, 85, @OkClick);
+  Btn.ModalResult := mrNone;
+  Btn := NewButton(Self, Self, 'Отмена', W - 100, H - 34, 85, nil);
+  Btn.ModalResult := mrCancel;
+end;
+
+procedure TfrmFb2CoverEditor.LoadBinaries;
+var
+  I: Integer;
+begin
+  FCombo.Items.BeginUpdate;
+  try
+    FCombo.Items.Clear;
+    if (FDoc <> nil) and (FDoc.Book <> nil) then
+      for I := 0 to FDoc.Book.Binaries.Count - 1 do
+        if FDoc.Book.Binaries[I] is TBinary then
+          FCombo.Items.Add(UTF8Encode('#' + TBinary(FDoc.Book.Binaries[I]).Id));
+  finally
+    FCombo.Items.EndUpdate;
+  end;
+end;
+
+procedure TfrmFb2CoverEditor.FromFileClick(Sender: TObject);
+var
+  D: TOpenDialog;
+  Href, BinId: UnicodeString;
+begin
+  D := TOpenDialog.Create(Self);
+  try
+    D.Filter := 'Изображения|*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp;*.svg|' +
+      'Все файлы (*.*)|*.*';
+    D.Options := D.Options + [ofFileMustExist];
+    if not D.Execute then
+      Exit;
+    if FDoc.AddImageFromFile(UTF8ToString(D.FileName), Href, BinId) then
+    begin
+      LoadBinaries;
+      FCombo.Text := UTF8Encode(Href);
+      FStatus.Caption := UTF8Encode('Добавлен binary: ' + BinId);
+    end
+    else
+      FStatus.Caption := 'Не удалось прочитать файл изображения';
+  finally
+    D.Free;
+  end;
+end;
+
+procedure TfrmFb2CoverEditor.ClearClick(Sender: TObject);
+begin
+  FCombo.Text := '';
+  FEditAlt.Text := '';
+  FStatus.Caption := 'Обложка будет удалена после OK';
+end;
+
+procedure TfrmFb2CoverEditor.OkClick(Sender: TObject);
+var
+  Href: UnicodeString;
+begin
+  Href := Trim(UTF8ToString(FCombo.Text));
+  FDoc.SetCoverImage(Href, UTF8ToString(FEditAlt.Text));
+  ModalResult := mrOk;
+end;
+
+function EditCoverBlock(ADoc: TFb2Document): Boolean;
+var
+  F: TfrmFb2CoverEditor;
+begin
+  Result := False;
+  if (ADoc = nil) or (ADoc.Book = nil) then
+    Exit;
+  F := TfrmFb2CoverEditor.CreateEditor(Application, ADoc);
   try
     Result := F.ShowModal = mrOk;
   finally

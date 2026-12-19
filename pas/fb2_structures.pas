@@ -82,13 +82,6 @@ type
   { ------------------------------------------------------------------
     Базовые типы-контейнеры
     ------------------------------------------------------------------ }
-  { Базовый класс всех узлов FB2. }
-  TFb2Object = class(TObject)
-  end;
-
-  { Список узлов FB2. Владеет объектами и освобождает их при удалении. }
-  TFb2ObjectList = specialize TFPGObjectList<TFb2Object>;
-
   { Список строк UnicodeString (аналог list[str] в Python). }
   TTextList = class(TObject)
   private
@@ -105,6 +98,25 @@ type
     property Count: Integer read FCount;
     property Items[Index: Integer]: UnicodeString read GetItem write SetItem; default;
   end;
+
+  { Базовый класс всех узлов FB2.
+    ExtraAttrs/ExtraChildren — passthrough неизвестных атрибутов и дочерних
+    XML-элементов (M4): атрибуты хранятся как "QName#1Value", элементы — как
+    сырые XML-фрагменты. }
+  TFb2Object = class(TObject)
+  public
+    ExtraAttrs: TTextList;
+    ExtraChildren: TTextList;
+    constructor Create; virtual;
+    destructor Destroy; override;
+    procedure AddExtraAttr(const AName, AValue: UnicodeString);
+    function ExtraAttrName(AIndex: Integer): UnicodeString;
+    function ExtraAttrValue(AIndex: Integer): UnicodeString;
+    procedure AddExtraChild(const AXml: UnicodeString);
+  end;
+
+  { Список узлов FB2. Владеет объектами и освобождает их при удалении. }
+  TFb2ObjectList = specialize TFPGObjectList<TFb2Object>;
 
   { ------------------------------------------------------------------
     Простые (simpleContent) элементы
@@ -261,6 +273,13 @@ type
 
   { empty-line — пустой элемент. }
   TEmptyLine = class(TFb2Object)
+  end;
+
+  { Неизвестный/расширенный блочный элемент: passthrough сырого XML (M4). }
+  TUnknownBlock = class(TFb2Object)
+  public
+    TagName: UnicodeString;
+    RawXml: UnicodeString;
   end;
 
   { titleType — choice (p | empty-line)* + xml:lang?. }
@@ -557,6 +576,68 @@ function UIntToStr(V: Integer): UnicodeString;
 function JoinText(List: TTextList; const Sep: UnicodeString): UnicodeString;
 
 implementation
+
+constructor TFb2Object.Create;
+begin
+  inherited Create;
+  ExtraAttrs := TTextList.Create;
+  ExtraChildren := TTextList.Create;
+end;
+
+destructor TFb2Object.Destroy;
+begin
+  FreeAndNil(ExtraAttrs);
+  FreeAndNil(ExtraChildren);
+  inherited Destroy;
+end;
+
+procedure TFb2Object.AddExtraAttr(const AName, AValue: UnicodeString);
+begin
+  if AName = '' then
+    Exit;
+  if ExtraAttrs = nil then
+    ExtraAttrs := TTextList.Create;
+  ExtraAttrs.Add(AName + #1 + AValue);
+end;
+
+function TFb2Object.ExtraAttrName(AIndex: Integer): UnicodeString;
+var
+  S: UnicodeString;
+  P: Integer;
+begin
+  Result := '';
+  if (ExtraAttrs = nil) or (AIndex < 0) or (AIndex >= ExtraAttrs.Count) then
+    Exit;
+  S := ExtraAttrs[AIndex];
+  P := Pos(#1, S);
+  if P > 0 then
+    Result := Copy(S, 1, P - 1)
+  else
+    Result := S;
+end;
+
+function TFb2Object.ExtraAttrValue(AIndex: Integer): UnicodeString;
+var
+  S: UnicodeString;
+  P: Integer;
+begin
+  Result := '';
+  if (ExtraAttrs = nil) or (AIndex < 0) or (AIndex >= ExtraAttrs.Count) then
+    Exit;
+  S := ExtraAttrs[AIndex];
+  P := Pos(#1, S);
+  if P > 0 then
+    Result := Copy(S, P + 1, MaxInt);
+end;
+
+procedure TFb2Object.AddExtraChild(const AXml: UnicodeString);
+begin
+  if AXml = '' then
+    Exit;
+  if ExtraChildren = nil then
+    ExtraChildren := TTextList.Create;
+  ExtraChildren.Add(AXml);
+end;
 
 { ===================== TTextList ===================== }
 

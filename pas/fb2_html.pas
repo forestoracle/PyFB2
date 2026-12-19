@@ -186,7 +186,8 @@ type
     function RenderBody(Body: TBody): UnicodeString;
     function RenderSection(Section: TSection; Level: Integer;
       InNotes: Boolean): UnicodeString;
-    function RenderImageTag(const Src, Alt: UnicodeString): UnicodeString;
+    function RenderImageTag(const Src, Alt: UnicodeString;
+      const AId: UnicodeString = ''): UnicodeString;
     function RenderBlock(Block: TFb2Object): UnicodeString;
     function RenderCite(Cite: TCite): UnicodeString;
     function RenderEpigraph(Epigraph: TEpigraph): UnicodeString;
@@ -1267,7 +1268,7 @@ begin
     begin
       Src := ImageSrc(Section.Image.Href);
       if Src <> '' then
-        Parts.Add(RenderImageTag(Src, Section.Image.Alt));
+        Parts.Add(RenderImageTag(Src, Section.Image.Alt, Section.Image.Id));
     end;
 
     if FIncludeAnnotation and (Section.Annotation <> nil) then
@@ -1305,11 +1306,19 @@ begin
   end;
 end;
 
-function TFb2ToHtmlConverter.RenderImageTag(const Src,
-  Alt: UnicodeString): UnicodeString;
+function HtmlIdAttr(const AId: UnicodeString): UnicodeString;
 begin
-  Result := '<div class="image"><img src="' + Src + '" alt="' +
-    HtmlEscape(Alt, True) + '"/></div>';
+  if AId = '' then
+    Result := ''
+  else
+    Result := ' id="' + HtmlEscape(AId, True) + '"';
+end;
+
+function TFb2ToHtmlConverter.RenderImageTag(const Src, Alt: UnicodeString;
+  const AId: UnicodeString): UnicodeString;
+begin
+  Result := '<div class="image"' + HtmlIdAttr(AId) + '><img src="' + Src +
+    '" alt="' + HtmlEscape(Alt, True) + '"/></div>';
 end;
 
 { ===================== Блочные элементы ===================== }
@@ -1328,14 +1337,17 @@ begin
     { Блок кода (FB2 <p style="pre">, см. STYLE_PRE): отдаём как HTML <pre> —
       только он сохраняет пробелы и переводы строк (piWhiteSpace = 'pre'). }
     if TParagraph(Block).Style = STYLE_PRE then
-      Result := '<pre>' + Inner + '</pre>'
+      Result := '<pre' + HtmlIdAttr(TParagraph(Block).Id) + '>' + Inner +
+        '</pre>'
     else
-      Result := '<p' + TakeNoteBlockAttr + '>' + Inner + '</p>';
+      Result := '<p' + HtmlIdAttr(TParagraph(Block).Id) + TakeNoteBlockAttr +
+        '>' + Inner + '</p>';
   end
   else if Block is TSubtitle then
   begin
     Inner := RenderInline(TSubtitle(Block).Content);
-    Result := '<p class="subtitle"' + TakeNoteBlockAttr + '>' + Inner + '</p>';
+    Result := '<p class="subtitle"' + HtmlIdAttr(TSubtitle(Block).Id) +
+      TakeNoteBlockAttr + '>' + Inner + '</p>';
   end
   else if Block is TEmptyLine then
     Result := '<p class="empty-line">&#160;</p>'
@@ -1351,7 +1363,7 @@ begin
   begin
     Src := ImageSrc(TImage(Block).Href);
     if Src <> '' then
-      Result := RenderImageTag(Src, TImage(Block).Alt);
+      Result := RenderImageTag(Src, TImage(Block).Alt, TImage(Block).Id);
   end;
 end;
 
@@ -1362,7 +1374,7 @@ var
 begin
   Parts := TTextList.Create;
   try
-    Parts.Add('<blockquote>');
+    Parts.Add('<blockquote' + HtmlIdAttr(Cite.Id) + '>');
     for I := 0 to Cite.Items.Count - 1 do
       Parts.Add(RenderBlock(Cite.Items[I]));
     for I := 0 to Cite.TextAuthor.Count - 1 do
@@ -1382,7 +1394,7 @@ var
 begin
   Parts := TTextList.Create;
   try
-    Parts.Add('<blockquote class="epigraph">');
+    Parts.Add('<blockquote class="epigraph"' + HtmlIdAttr(Epigraph.Id) + '>');
     for I := 0 to Epigraph.Items.Count - 1 do
       Parts.Add(RenderBlock(Epigraph.Items[I]));
     for I := 0 to Epigraph.TextAuthor.Count - 1 do
@@ -1421,7 +1433,7 @@ var
 begin
   Parts := TTextList.Create;
   try
-    Parts.Add('<div class="poem">');
+    Parts.Add('<div class="poem"' + HtmlIdAttr(Poem.Id) + '>');
     if Poem.Title <> nil then
       Parts.Add('<p class="poem-title">' + RenderTitleHtml(Poem.Title) + '</p>');
     for I := 0 to Poem.Epigraphs.Count - 1 do
@@ -1488,11 +1500,11 @@ begin
   Cls := '';
   if Callout then
   begin
-    Open := '<table class="callout">';
+    Open := '<table' + HtmlIdAttr(Table.Id) + ' class="callout">';
     Cls := Trim(Copy(Table.Style, 8, MaxInt));
   end
   else
-    Open := '<table>';
+    Open := '<table' + HtmlIdAttr(Table.Id) + '>';
   Rows := '';
   for I := 0 to Table.Rows.Count - 1 do
   begin

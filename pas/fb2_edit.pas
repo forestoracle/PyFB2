@@ -19,11 +19,23 @@ unit fb2_edit;
 interface
 
 uses
-  Classes, SysUtils,
+  Classes, SysUtils, StrUtils,
   fb2_structures, fb2_parser, fb2_writer, fb2_clone, fb2_inline, fb2_images;
 
 type
   TFb2EditChangeEvent = procedure(Sender: TObject) of object;
+
+  { Найденное вхождение текста в книге (для поиска/замены M4). }
+  TFb2SearchMatch = record
+    Section: TSection;
+    Block: TFb2Object;      { верхнеуровневый блок/epigraph; nil — заголовок }
+    Nodes: TFb2ObjectList;  { inline-список для замены }
+    Pos: Integer;           { 0-based смещение в плоском тексте }
+    Len: Integer;
+    Context: UnicodeString;
+    InTitle: Boolean;
+  end;
+  TFb2SearchMatches = array of TFb2SearchMatch;
 
   { Редактируемый документ FB2. }
   TFb2Document = class
@@ -179,6 +191,26 @@ type
     function IndentSection(Body: TBody; Section: TSection): Boolean;
     function OutdentSection(Body: TBody; Section: TSection): Boolean;
 
+    function MoveSectionTo(Body: TBody; Section: TSection;
+      NewParent: TSection): Boolean;
+
+    { --- Поиск/замена, новая книга, обложка, inline-картинка (M4) ----- }
+    function FindAll(const AQuery: UnicodeString;
+      ACaseSensitive: Boolean = False): TFb2SearchMatches;
+    function ReplaceRange(Nodes: TFb2ObjectList; Pos, Len: Integer;
+      const AReplacement: UnicodeString;
+      const AMergeKey: UnicodeString = ''): Boolean;
+    function ReplaceAll(const AQuery, AReplacement: UnicodeString;
+      ACaseSensitive: Boolean = False): Integer;
+    { Новая минимальная валидная книга; Modified = True (файла ещё нет). }
+    function NewBook(const ATitle: UnicodeString = 'Новая книга';
+      const AAuthor: UnicodeString = ''): Boolean;
+    { Обложка: title-info/coverpage (пустой href — убрать обложку). }
+    procedure SetCoverImage(const AHref, AAlt: UnicodeString);
+    { Href/Alt inline-картинки в позиции Pos плоского текста. }
+    function SetInlineImageHref(Nodes: TFb2ObjectList; Pos: Integer;
+      const AHref, AAlt: UnicodeString): Boolean;
+
     { --- Свойства ----------------------------------------------------- }
     property Book: TFictionBook read FBook;
     property FileName: UnicodeString read FFileName;
@@ -304,29 +336,30 @@ end;
 procedure TFb2Document.LoadFromFile(const AFileName: UnicodeString);
 var
   P: TFb2Parser;
-  NewBook: TFictionBook;
+  FreshBook: TFictionBook;
 begin
   P := TFb2Parser.Create;
   try
     P.LoadFile(AFileName);
-    NewBook := TFictionBook.Create;
+    FreshBook := TFictionBook.Create;
     try
-      NewBook.Stylesheets.Free;
-      NewBook.Stylesheets := P.ParseStylesheets;
-      NewBook.Description := P.Parse;
-      NewBook.Bodies.Free;
-      NewBook.Bodies := P.ParseBodies;
-      NewBook.Binaries.Free;
-      NewBook.Binaries := P.ParseBinaries;
+      FreshBook.Stylesheets.Free;
+      FreshBook.Stylesheets := P.ParseStylesheets;
+      FreshBook.Description := P.Parse;
+      FreshBook.Bodies.Free;
+      FreshBook.Bodies := P.ParseBodies;
+      FreshBook.Binaries.Free;
+      FreshBook.Binaries := P.ParseBinaries;
+      P.CaptureBookRoot(FreshBook);
     except
-      NewBook.Free;
+      FreshBook.Free;
       raise;
     end;
   finally
     P.Free;
   end;
   FreeAndNil(FBook);
-  FBook := NewBook;
+  FBook := FreshBook;
   FFileName := AFileName;
   ClearHistory;
   FTopSerial := 0;
@@ -418,6 +451,7 @@ begin
       Result.Bodies := P.ParseBodies;
       Result.Binaries.Free;
       Result.Binaries := P.ParseBinaries;
+      P.CaptureBookRoot(Result);
     except
       Result.Free;
       raise;
@@ -431,21 +465,21 @@ end;
 procedure TFb2Document.ApplyXml(const AXml: UnicodeString;
   const AFileName: UnicodeString);
 var
-  NewBook: TFictionBook;
+  FreshBook: TFictionBook;
 begin
   if FBook = nil then
     raise Exception.Create('Нет загруженной книги');
-  NewBook := ParseBookFromXml(AXml);
+  FreshBook := ParseBookFromXml(AXml);
   try
     BeginEdit;
     FreeAndNil(FBook);
-    FBook := NewBook;
-    NewBook := nil;
+    FBook := FreshBook;
+    FreshBook := nil;
     if AFileName <> '' then
       FFileName := AFileName;
     Commit('');
   finally
-    NewBook.Free;
+    FreshBook.Free;
   end;
 end;
 
@@ -2001,7 +2035,8 @@ begin
     Result := (AKind = 'p') or (AKind = 'poem') or (AKind = 'cite') or
       (AKind = 'empty-line')
   else if Container is TPoem then
-    Result := (AKind = 'stanza') or (AKind = 'subtitle')
+    Result := (AKind = 'stanza') or (AKind = 'subtitle') or
+      (AKind = 'epigraph')
   else if Container is TStanza then
     Result := (AKind = 'verse') or (AKind = 'subtitle')
   else if Container is TTitle then
@@ -2023,6 +2058,8 @@ begin
     Result := TEmptyLine.Create
   else if AKind = 'cite' then
     Result := TCite.Create
+  else if AKind = 'epigraph' then
+    Result := TEpigraph.Create
   else if AKind = 'poem' then
     Result := TPoem.Create
   else if AKind = 'table' then
@@ -2080,6 +2117,12 @@ begin
       else
         M3InsertAfter(St.Verses, Obj, AfterItem);
     end
+    else if (Container is TPoem) and (AKind = 'epigraph') then
+    begin
+      if AText <> '' then
+        TEpigraph(Obj).Items.Add(M3MakeParagraph(AText));
+      TPoem(Container).Epigraphs.Add(Obj);
+    end
     else
     begin
       List := ContainerItemsList(Container);
@@ -2121,6 +2164,18 @@ begin
     Obj.Free;
     Commit('');
     Exit(True);
+  end;
+  if (Container is TPoem) and (Item is TEpigraph) then
+  begin
+    if TPoem(Container).Epigraphs.IndexOf(Item) >= 0 then
+    begin
+      BeginEdit;
+      Obj := TPoem(Container).Epigraphs.Extract(Item);
+      Obj.Free;
+      M3PruneBinaries(FBook);
+      Commit('');
+      Exit(True);
+    end;
   end;
   if (Container is TStanza) and (Item = TStanza(Container).Subtitle) then
   begin
@@ -2168,6 +2223,11 @@ begin
     Exit;
   List := ContainerItemsList(Container);
   Idx := M3FindListItem(List, Item);
+  if (Idx < 0) and (Container is TPoem) then
+  begin
+    List := TPoem(Container).Epigraphs;
+    Idx := M3FindListItem(List, Item);
+  end;
   if Idx < 0 then
   begin
     List := ContainerAuthorsList(Container);
@@ -2967,7 +3027,528 @@ begin
   end;
 end;
 
-end.
+{ ===================== M4: поиск и замена ===================== }
+
+function M4Lower(const S: UnicodeString): UnicodeString;
+var
+  I: Integer;
+  C: WideChar;
+begin
+  Result := S;
+  for I := 1 to Length(Result) do
+  begin
+    C := Result[I];
+    if (C >= 'A') and (C <= 'Z') then
+      Result[I] := WideChar(Ord(C) + 32)
+    else if (C >= #$0410) and (C <= #$042F) then
+      Result[I] := WideChar(Ord(C) + 32)
+    else if C = #$0401 then
+      Result[I] := #$0451;
+  end;
+end;
+
+function M4Context(const Txt: UnicodeString; Pos, Len: Integer): UnicodeString;
+var
+  A, B: Integer;
+begin
+  A := Pos - 25;
+  if A < 0 then
+    A := 0;
+  B := Pos + Len + 25;
+  if B > Length(Txt) then
+    B := Length(Txt);
+  Result := Copy(Txt, A + 1, B - A);
+  if A > 0 then
+    Result := '…' + Result;
+  if B < Length(Txt) then
+    Result := Result + '…';
+  if Length(Result) > 120 then
+    Result := Copy(Result, 1, 120) + '…';
+end;
+
+procedure M4AddMatch(var Matches: TFb2SearchMatches; Section: TSection;
+  Block: TFb2Object; Nodes: TFb2ObjectList; Pos, Len: Integer;
+  InTitle: Boolean; const Context: UnicodeString);
+var
+  N: Integer;
+begin
+  N := Length(Matches);
+  SetLength(Matches, N + 1);
+  Matches[N].Section := Section;
+  Matches[N].Block := Block;
+  Matches[N].Nodes := Nodes;
+  Matches[N].Pos := Pos;
+  Matches[N].Len := Len;
+  Matches[N].InTitle := InTitle;
+  Matches[N].Context := Context;
+end;
+
+procedure M4SearchInline(Nodes: TFb2ObjectList; Section: TSection;
+  Block: TFb2Object; InTitle: Boolean; const Query, LowerQuery: UnicodeString;
+  CaseSensitive: Boolean; var Matches: TFb2SearchMatches);
+var
+  Txt, Hay, Needle: UnicodeString;
+  Pos, Found: Integer;
+begin
+  if (Nodes = nil) or (Query = '') then
+    Exit;
+  Txt := InlineText(Nodes);
+  if Txt = '' then
+    Exit;
+  if CaseSensitive then
+  begin
+    Hay := Txt;
+    Needle := Query;
+  end
+  else
+  begin
+    Hay := M4Lower(Txt);
+    Needle := LowerQuery;
+  end;
+  Pos := 1;
+  while Pos <= Length(Hay) do
+  begin
+    Found := PosEx(Needle, Hay, Pos);
+    if Found = 0 then
+      Break;
+    M4AddMatch(Matches, Section, Block, Nodes, Found - 1, Length(Query),
+      InTitle, M4Context(Txt, Found - 1, Length(Query)));
+    Pos := Found + Length(Needle);
+  end;
+end;
+
+procedure M4SearchTitle(Title: TTitle; Section: TSection; Block: TFb2Object;
+  InTitle: Boolean; const Query, LowerQuery: UnicodeString;
+  CaseSensitive: Boolean; var Matches: TFb2SearchMatches);
+var
+  I: Integer;
+begin
+  if Title = nil then
+    Exit;
+  for I := 0 to Title.Items.Count - 1 do
+    if Title.Items[I] is TParagraph then
+      M4SearchInline(TParagraph(Title.Items[I]).Content, Section, Block,
+        InTitle, Query, LowerQuery, CaseSensitive, Matches);
+end;
+
+procedure M4SearchBlock(Block: TFb2Object; Section: TSection;
+  TopBlock: TFb2Object; const Query, LowerQuery: UnicodeString;
+  CaseSensitive: Boolean; var Matches: TFb2SearchMatches);
+var
+  I, J: Integer;
+  P: TPoem;
+  C: TCite;
+  E: TEpigraph;
+  T: TTable;
+  St: TStanza;
+  Row: TTableRow;
+  Cell: TTableCell;
+  A: TAnnotation;
+begin
+  if Block = nil then
+    Exit;
+  if Block is TParagraph then
+    M4SearchInline(TParagraph(Block).Content, Section, TopBlock, False,
+      Query, LowerQuery, CaseSensitive, Matches)
+  else if Block is TSubtitle then
+    M4SearchInline(TSubtitle(Block).Content, Section, TopBlock, False,
+      Query, LowerQuery, CaseSensitive, Matches)
+  else if Block is TTitle then
+    M4SearchTitle(TTitle(Block), Section, TopBlock, False, Query, LowerQuery,
+      CaseSensitive, Matches)
+  else if Block is TCite then
+  begin
+    C := TCite(Block);
+    for I := 0 to C.Items.Count - 1 do
+      M4SearchBlock(C.Items[I], Section, TopBlock, Query, LowerQuery,
+        CaseSensitive, Matches);
+    for I := 0 to C.TextAuthor.Count - 1 do
+      if C.TextAuthor[I] is TParagraph then
+        M4SearchInline(TParagraph(C.TextAuthor[I]).Content, Section, TopBlock,
+          False, Query, LowerQuery, CaseSensitive, Matches);
+  end
+  else if Block is TEpigraph then
+  begin
+    E := TEpigraph(Block);
+    for I := 0 to E.Items.Count - 1 do
+      M4SearchBlock(E.Items[I], Section, TopBlock, Query, LowerQuery,
+        CaseSensitive, Matches);
+    for I := 0 to E.TextAuthor.Count - 1 do
+      if E.TextAuthor[I] is TParagraph then
+        M4SearchInline(TParagraph(E.TextAuthor[I]).Content, Section, TopBlock,
+          False, Query, LowerQuery, CaseSensitive, Matches);
+  end
+  else if Block is TPoem then
+  begin
+    P := TPoem(Block);
+    M4SearchTitle(P.Title, Section, TopBlock, False, Query, LowerQuery,
+      CaseSensitive, Matches);
+    for I := 0 to P.Epigraphs.Count - 1 do
+      M4SearchBlock(P.Epigraphs[I], Section, TopBlock, Query, LowerQuery,
+        CaseSensitive, Matches);
+    for I := 0 to P.Items.Count - 1 do
+    begin
+      if P.Items[I] is TStanza then
+      begin
+        St := TStanza(P.Items[I]);
+        M4SearchTitle(St.Title, Section, TopBlock, False, Query, LowerQuery,
+          CaseSensitive, Matches);
+        if St.Subtitle <> nil then
+          M4SearchInline(St.Subtitle.Content, Section, TopBlock, False,
+            Query, LowerQuery, CaseSensitive, Matches);
+        for J := 0 to St.Verses.Count - 1 do
+          if St.Verses[J] is TParagraph then
+            M4SearchInline(TParagraph(St.Verses[J]).Content, Section, TopBlock,
+              False, Query, LowerQuery, CaseSensitive, Matches);
+      end
+      else if P.Items[I] is TSubtitle then
+        M4SearchInline(TSubtitle(P.Items[I]).Content, Section, TopBlock, False,
+          Query, LowerQuery, CaseSensitive, Matches);
+    end;
+    for I := 0 to P.TextAuthor.Count - 1 do
+      if P.TextAuthor[I] is TParagraph then
+        M4SearchInline(TParagraph(P.TextAuthor[I]).Content, Section, TopBlock,
+          False, Query, LowerQuery, CaseSensitive, Matches);
+  end
+  else if Block is TTable then
+  begin
+    T := TTable(Block);
+    for I := 0 to T.Rows.Count - 1 do
+      if T.Rows[I] is TTableRow then
+      begin
+        Row := TTableRow(T.Rows[I]);
+        for J := 0 to Row.Cells.Count - 1 do
+          if Row.Cells[J] is TTableCell then
+          begin
+            Cell := TTableCell(Row.Cells[J]);
+            M4SearchInline(Cell.Children, Section, TopBlock, False, Query,
+              LowerQuery, CaseSensitive, Matches);
+          end;
+      end;
+  end
+  else if Block is TAnnotation then
+  begin
+    A := TAnnotation(Block);
+    for I := 0 to A.Items.Count - 1 do
+      M4SearchBlock(A.Items[I], Section, TopBlock, Query, LowerQuery,
+        CaseSensitive, Matches);
+  end;
+end;
+
+procedure M4SearchSection(Section: TSection; const Query, LowerQuery: UnicodeString;
+  CaseSensitive: Boolean; var Matches: TFb2SearchMatches);
+var
+  I: Integer;
+begin
+  if Section = nil then
+    Exit;
+  M4SearchTitle(Section.Title, Section, nil, True, Query, LowerQuery,
+    CaseSensitive, Matches);
+  for I := 0 to Section.Epigraphs.Count - 1 do
+    if Section.Epigraphs[I] is TEpigraph then
+      M4SearchBlock(Section.Epigraphs[I], Section, Section.Epigraphs[I],
+        Query, LowerQuery, CaseSensitive, Matches);
+  for I := 0 to Section.Content.Count - 1 do
+    M4SearchBlock(Section.Content[I], Section, Section.Content[I],
+      Query, LowerQuery, CaseSensitive, Matches);
+  for I := 0 to Section.Sections.Count - 1 do
+    if Section.Sections[I] is TSection then
+      M4SearchSection(TSection(Section.Sections[I]), Query, LowerQuery,
+        CaseSensitive, Matches);
+end;
+
+function TFb2Document.FindAll(const AQuery: UnicodeString;
+  ACaseSensitive: Boolean): TFb2SearchMatches;
+var
+  LowerQuery: UnicodeString;
+  I, J: Integer;
+  Body: TBody;
+begin
+  Result := nil;
+  if (FBook = nil) or (AQuery = '') then
+    Exit;
+  if ACaseSensitive then
+    LowerQuery := ''
+  else
+    LowerQuery := M4Lower(AQuery);
+  for I := 0 to FBook.Bodies.Count - 1 do
+    if FBook.Bodies[I] is TBody then
+    begin
+      Body := TBody(FBook.Bodies[I]);
+      for J := 0 to Body.Sections.Count - 1 do
+        if Body.Sections[J] is TSection then
+          M4SearchSection(TSection(Body.Sections[J]), AQuery, LowerQuery,
+            ACaseSensitive, Result);
+    end;
+end;
+
+function TFb2Document.ReplaceRange(Nodes: TFb2ObjectList; Pos, Len: Integer;
+  const AReplacement: UnicodeString; const AMergeKey: UnicodeString): Boolean;
+begin
+  Result := False;
+  if (FBook = nil) or (Nodes = nil) or (Pos < 0) or (Len <= 0) then
+    Exit;
+  if Pos + Len > InlineLength(Nodes) then
+    Exit;
+  BeginEdit;
+  try
+    InlineReplaceRange(Nodes, Pos, Len, AReplacement);
+    Commit(AMergeKey);
+    Result := True;
+  except
+    Rollback;
+    raise;
+  end;
+end;
+
+function TFb2Document.ReplaceAll(const AQuery, AReplacement: UnicodeString;
+  ACaseSensitive: Boolean): Integer;
+var
+  Matches: TFb2SearchMatches;
+  I: Integer;
+begin
+  Result := 0;
+  if (FBook = nil) or (AQuery = '') then
+    Exit;
+  Matches := FindAll(AQuery, ACaseSensitive);
+  if Length(Matches) = 0 then
+    Exit;
+  BeginEdit;
+  try
+    { С конца: смещения ещё не обработанных вхождений не сдвигаются. }
+    for I := High(Matches) downto Low(Matches) do
+    begin
+      if Matches[I].Pos + Matches[I].Len <= InlineLength(Matches[I].Nodes) then
+      begin
+        InlineReplaceRange(Matches[I].Nodes, Matches[I].Pos, Matches[I].Len,
+          AReplacement);
+        Inc(Result);
+      end;
+    end;
+    if Result > 0 then
+      Commit('')
+    else
+      Rollback;
+  except
+    Rollback;
+    raise;
+  end;
+end;
+
+{ ===================== M4: новая книга, обложка, секции ===================== }
+
+function TFb2Document.NewBook(const ATitle, AAuthor: UnicodeString): Boolean;
+var
+  B: TFictionBook;
+  D: TDescription;
+  TI: TTitleInfo;
+  DI: TDocumentInfo;
+  A: TAuthor;
+  G: TGenre;
+  Txt: TTextField;
+  Dt: TDateField;
+  Body: TBody;
+  Sec: TSection;
+  P: TParagraph;
+  TitleText: UnicodeString;
+begin
+  Result := False;
+  TitleText := Trim(ATitle);
+  if TitleText = '' then
+    TitleText := 'Новая книга';
+  B := TFictionBook.Create;
+  try
+    D := TDescription.Create;
+    B.Description := D;
+    TI := TTitleInfo.Create;
+    D.TitleInfo := TI;
+    G := TGenre.Create;
+    G.Value := 'prose';
+    G.Match := 100;
+    TI.Genres.Add(G);
+    A := TAuthor.Create;
+    if Trim(AAuthor) <> '' then
+      A.FirstName := Trim(AAuthor)
+    else
+      A.Nickname := 'Автор';
+    TI.Authors.Add(A);
+    Txt := TTextField.Create;
+    Txt.Value := TitleText;
+    TI.BookTitle := Txt;
+    TI.Lang := 'ru';
+
+    DI := TDocumentInfo.Create;
+    D.DocumentInfo := DI;
+    A := TAuthor.Create;
+    A.Nickname := 'pyFB2';
+    DI.Authors.Add(A);
+    Dt := TDateField.Create;
+    Dt.Value := FormatDateTime('yyyy-mm-dd', Now);
+    Dt.DateValue := Dt.Value;
+    DI.Date := Dt;
+    DI.Id := 'new-' + FormatDateTime('yyyymmdd-hhnnss', Now);
+    DI.Version := 1.0;
+    DI.HasVersion := True;
+
+    Body := TBody.Create;
+    B.Bodies.Add(Body);
+    Sec := TSection.Create;
+    Body.Sections.Add(Sec);
+    Sec.Title := TTitle.Create;
+    P := TParagraph.Create;
+    P.Content.Add(TStyleNode.Create(TEXT_NODE_NAME, 'Глава 1'));
+    Sec.Title.Items.Add(P);
+    P := TParagraph.Create;
+    P.Content.Add(TStyleNode.Create(TEXT_NODE_NAME, 'Текст новой книги.'));
+    Sec.Content.Add(P);
+
+    LoadFromBook(B, '');
+    { Файла ещё нет: книга считается изменённой и при сохранении спросит путь. }
+    FTopSerial := 0;
+    FSavedSerial := -1;
+    UpdateModified;
+    Result := True;
+  except
+    B.Free;
+    raise;
+  end;
+end;
+
+procedure TFb2Document.SetCoverImage(const AHref, AAlt: UnicodeString);
+var
+  TI: TTitleInfo;
+  Img: TInlineImage;
+  Same: Boolean;
+begin
+  if (FBook = nil) or (FBook.Description = nil) then
+    Exit;
+  TI := FBook.Description.TitleInfo;
+  if TI = nil then
+    Exit;
+  Same := False;
+  if AHref = '' then
+    Same := (TI.Coverpage = nil) or (TI.Coverpage.Images.Count = 0)
+  else if (TI.Coverpage <> nil) and (TI.Coverpage.Images.Count > 0) and
+    (TI.Coverpage.Images[0] is TInlineImage) then
+    Same := (TInlineImage(TI.Coverpage.Images[0]).Href = AHref) and
+      (TInlineImage(TI.Coverpage.Images[0]).Alt = AAlt);
+  if Same then
+    Exit;
+  BeginEdit;
+  try
+    if AHref = '' then
+      FreeAndNil(TI.Coverpage)
+    else
+    begin
+      if (TI.Coverpage = nil) or (TI.Coverpage.Images.Count = 0) or
+        not (TI.Coverpage.Images[0] is TInlineImage) then
+      begin
+        FreeAndNil(TI.Coverpage);
+        TI.Coverpage := TCoverPage.Create;
+        Img := TInlineImage.Create;
+        TI.Coverpage.Images.Add(Img);
+      end
+      else
+        Img := TInlineImage(TI.Coverpage.Images[0]);
+      Img.Href := AHref;
+      Img.Alt := AAlt;
+    end;
+    Commit('');
+  except
+    Rollback;
+    raise;
+  end;
+end;
+
+function TFb2Document.SetInlineImageHref(Nodes: TFb2ObjectList; Pos: Integer;
+  const AHref, AAlt: UnicodeString): Boolean;
+var
+  Node: TStyleNode;
+begin
+  Result := False;
+  if (FBook = nil) or (Nodes = nil) then
+    Exit;
+  Node := InlineNodeAt(Nodes, Pos);
+  if (Node = nil) or (Node.Tag <> 'image') then
+    Exit;
+  if (Node.ImageHref = AHref) and (Node.ImageAlt = AAlt) then
+    Exit(True);
+  BeginEdit;
+  try
+    Node.ImageHref := AHref;
+    Node.ImageAlt := AAlt;
+    Commit('');
+    Result := True;
+  except
+    Rollback;
+    raise;
+  end;
+end;
+
+function M4SectionContains(Root, Target: TSection): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  if (Root = nil) or (Target = nil) then
+    Exit;
+  for I := 0 to Root.Sections.Count - 1 do
+  begin
+    if Root.Sections[I] = Target then
+      Exit(True);
+    if (Root.Sections[I] is TSection) and
+      M4SectionContains(TSection(Root.Sections[I]), Target) then
+      Exit(True);
+  end;
+end;
+
+function TFb2Document.MoveSectionTo(Body: TBody; Section: TSection;
+  NewParent: TSection): Boolean;
+var
+  Container, NewContainer: TFb2ObjectList;
+  Parent: TSection;
+begin
+  Result := False;
+  if (FBook = nil) or (Body = nil) or (Section = nil) then
+    Exit;
+  if NewParent = Section then
+    Exit;
+  if (NewParent <> nil) and M4SectionContains(Section, NewParent) then
+    Exit;
+  Container := M3FindSectionContainer(Body, Section, Parent);
+  if Container = nil then
+    Exit;
+  { Уже последний ребёнок в нужном месте? }
+  if (NewParent = nil) and (Container = Body.Sections) then
+    if Container.IndexOf(Section) = Container.Count - 1 then
+      Exit(False);
+  BeginEdit;
+  try
+    if NewParent = nil then
+      NewContainer := Body.Sections
+    else
+    begin
+      if NewParent.Content.Count > 0 then
+        M3WrapContentForce(NewParent);
+      NewContainer := NewParent.Sections;
+    end;
+    if (Container = NewContainer) and
+      (Container.IndexOf(Section) = Container.Count - 1) then
+    begin
+      Rollback;
+      Exit(False);
+    end;
+    Container.Extract(Section);
+    NewContainer.Add(Section);
+    Commit('');
+    Result := True;
+  except
+    Rollback;
+    raise;
+  end;
+end;
+
+{ === M4END === }
 
 end.
 

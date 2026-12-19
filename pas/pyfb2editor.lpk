@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CONFIG>
+  <Package Version="5">
+    <PathDelim Value="\"/>
+    <Name Value="pyfb2editor"/>
+    <Type Value="RunAndDesignTime"/>
+    <Author Value="pyFB2"/>
+    <License Value="MIT"/>
+    <Description Value="FB2 WYSIWYG editor components: TFb2BookEditor (lossless FB2 editor with block list, structure tree, XML source, preview and search/replace), TFb2BlockList, block dialogs and core document editing (fb2_edit, fb2_inline, fb2_clone, fb2_writer). Requires pyfb2viewer (fb2viewer, fb2metadatapanel, fb2_parser, fb2_html, fb2_structures), FrameViewer09, SynEdit and LCL. NOTE: named pyfb2editor so Lazarus's generated package unit does not clash with component units."/>
+    <CompilerOptions>
+      <Version Value="11"/>
+      <PathDelim Value="\"/>
+      <SearchPaths>
+        <UnitOutputDirectory Value="lib\$(TargetCPU)-$(TargetOS)"/>
+      </SearchPaths>
+      <Parsing>
+        <SyntaxOptions>
+          <SyntaxMode Value="ObjFPC"/>
+          <CStyleOperator Value="False"/>
+          <CPPInline Value="False"/>
+          <UseAnsiStrings Value="False"/>
+        </SyntaxOptions>
+      </Parsing>
+    </CompilerOptions>
+    <Version Major="1" Minor="0"/>
+    <Files Count="7">
+      <Item1>
+        <Filename Value="fb2_inline.pas"/>
+        <UnitName Value="fb2_inline"/>
+      </Item1>
+      <Item2>
+        <Filename Value="fb2_clone.pas"/>
+        <UnitName Value="fb2_clone"/>
+      </Item2>
+      <Item3>
+        <Filename Value="fb2_writer.pas"/>
+        <UnitName Value="fb2_writer"/>
+      </Item3>
+      <Item4>
+        <Filename Value="fb2_edit.pas"/>
+        <UnitName Value="fb2_edit"/>
+      </Item4>
+      <Item5>
+        <Filename Value="fb2blocklist.pas"/>
+        <UnitName Value="fb2blocklist"/>
+      </Item5>
+      <Item6>
+        <Filename Value="fb2blockeditors.pas"/>
+        <UnitName Value="fb2blockeditors"/>
+      </Item6>
+      <Item7>
+        <Filename Value="fb2bookeditor.pas"/>
+        <UnitName Value="fb2bookeditor"/>
+      </Item7>
+    </Files>
+    <CompatibilityMode Value="True"/>
+    <RequiredPkgs Count="4">
+      <Item1>
+        <PackageName Value="LCL"/>
+      </Item1>
+      <Item2>
+        <PackageName Value="FrameViewer09"/>
+      </Item2>
+      <Item3>
+        <PackageName Value="SynEdit"/>
+      </Item3>
+      <Item4>
+        <PackageName Value="pyfb2viewer"/>
+      </Item4>
+    </RequiredPkgs>
+    <UsageOptions>
+      <UnitPath Value="$(PkgOutDir)"/>
+    </UsageOptions>
+    <PublishOptions>
+      <Version Value="2"/>
+    </PublishOptions>
+  </Package>
+</CONFIG>

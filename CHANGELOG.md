@@ -302,6 +302,39 @@
   уточнение: `fb2_to_pdf` в FPC реализуем штатным `fcl-pdf` (`fppdf`) —
   внешний движок нужен только для **чтения** PDF.
 
+- **Редактор FB2 — M4 и закрытие хвостов M3.** `fb2_edit.pas`: поиск/замена
+  по книге (`FindAll` с контекстом, `ReplaceRange` с сохранением inline-стилей,
+  `ReplaceAll` одной транзакцией), `NewBook` (минимальная валидная книга с
+  `Modified=True`), обложка (`SetCoverImage`), inline-картинка
+  (`SetInlineImageHref`), `MoveSectionTo` (перенос секции в другого родителя,
+  вложить/вынести), эпиграфы стихотворения (`AddContainerBlock`/`Delete`/
+  `MoveContainerItem` для `TPoem.Epigraphs`, текст эпиграфа). Passthrough
+  неизвестного XML: `ExtraAttrs`/`ExtraChildren` в `TFb2Object`, неизвестные
+  атрибуты, inline-элементы (`TStyleNode` с атрибутами), блочные
+  (`TUnknownBlock`, сырой XML) и дочерние элементы `body`/`description`/
+  `title`/`stanza`/`poem`; `CaptureBookRoot` для корня; `CloneObject` копирует
+  passthrough. `fb2blocklist.pas`: виртуализация больших секций (виды только
+  для видимой области, пул переиспользуемых `TFb2BlockView`, скрытый
+  вид-измеритель, распорный `TPanel` для диапазона прокрутки, `ScrollBy`),
+  drag&drop блоков (`DragMoveBlock`), `OnSelect`, inline-картинка под
+  курсором (`InlineImageAtCaret`/`SetInlineImageAtCaret`). `fb2blockeditors.pas`:
+  вложенные `poem`/`table`/`cite` в cite/epigraph, эпиграфы стихотворения
+  (менеджер), подзаголовок строфы, диалог обложки `EditCoverBlock`.
+  `fb2bookeditor.pas`: диалог поиска/замены с переходом к вхождению,
+  «Новый», «Обложка…», «Карт.▣», drag&drop секций в дереве, предпросмотр с
+  якорями `blk-N` (`fb2_html` выводит id блоков), «Только секция» (клон
+  выбранной секции) и синхронизация в обе стороны, `pyfb2editor.lpk`
+  (units редактора + `fb2_edit`/`fb2_inline`/`fb2_clone`/`fb2_writer`;
+  зависит от `pyfb2viewer`, `FrameViewer09`, `SynEdit`). Тесты:
+  `test_edit` — 251 проверка, `test_roundtrip` — 2, постоянный GUI-самотест
+  `pas/tests/gui_selftest_m4` — 40 проверок (виртуализация, якоря/синхро,
+  drag&drop, новая книга, диалоги с авто-подтверждением, smoke на
+  `roundtrip_all.fb2` и «Атомной базе»). Python `fb2_writer.py` приведён к
+  паритету по известной схеме FB2 и inline-passthrough (неизвестные inline-
+  теги/атрибуты через `StyleNode.extra_attrs`); неизвестные блочные элементы
+  в Python-парсере по-прежнему отбрасываются. Документация — `doc/fb2_editor.md`,
+  `pas/README_PASCAL.md`, `pas/demo/README.md`, `doc/index.md`.
+
 ### Удалено
 - **Мёртвый дубль в `pas/epub_to_fb2.pas`**: после финального `end.` лежала
   устаревшая копия реализаций `TEpubToFb2Converter` (`Create`, `Destroy`,

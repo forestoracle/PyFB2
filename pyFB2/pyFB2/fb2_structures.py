@@ -161,6 +161,9 @@ class StyleNode:
     link_type: Optional[str] = None  # для <a type="...">
     image_href: Optional[str] = None  # для inline <image>
     image_alt: Optional[str] = None
+    lang: Optional[str] = None        # xml:lang
+    xlink_type: Optional[str] = None  # xlink:type у <a> и inline <image>
+    extra_attrs: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass

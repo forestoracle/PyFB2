@@ -14,8 +14,8 @@ unit fb2blocklist;
 interface
 
 uses
-  Classes, SysUtils, Math, Controls, StdCtrls, Graphics, Forms, LCLType,
-  LazUTF8,
+  Classes, SysUtils, Math, Controls, StdCtrls, ExtCtrls, Graphics, Forms,
+  LCLType, LazUTF8,
   fb2_structures, fb2_inline, fb2_edit;
 
 type
@@ -46,11 +46,16 @@ type
     procedure ViewClick(Sender: TObject);
     procedure ViewDblClick(Sender: TObject);
     procedure ViewKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure ViewDragOver(Sender: TObject; Source: TObject; X, Y: Integer;
+      State: TDragState; var Accept: Boolean);
+    procedure ViewDragDrop(Sender: TObject; Source: TObject; X, Y: Integer);
     procedure SetSelected(const Value: Boolean);
     procedure SetEditing(const Value: Boolean);
   public
     constructor Create(AOwner: TComponent; AList: TFb2BlockList;
       AItem: TFb2BlockItem); reintroduce;
+    { Переназначить элемент (для переиспользования контролов пула). }
+    procedure AssignItem(AItem: TFb2BlockItem);
     function CalcHeight(AWidth: Integer): Integer;
     procedure Paint; override;
     property Item: TFb2BlockItem read FItem;
@@ -69,7 +74,14 @@ type
     FDoc: TFb2Document;
     FSection: TSection;
     FItems: TList;
-    FViews: TList;
+    FViews: array of TFb2BlockView;  { nil — вид ещё не создан (виртуализация) }
+    FPool: TList;                    { скрытые виды для переиспользования }
+    FHeights: array of Integer;
+    FTops: array of Integer;
+    FLayoutWidth: Integer;
+    FTotalHeight: Integer;
+    FSpacer: TPanel;                 { держит полосу прокрутки на полную высоту }
+    FMeasureView: TFb2BlockView;     { скрытый вид для расчёта высот }
     FSelected: Integer;
     FInLayout: Boolean;
     FBusy: Boolean;
@@ -83,10 +95,15 @@ type
     FOnChanged: TNotifyEvent;
     FOnStatus: TFb2BlockStatusEvent;
     FOnEditComplex: TFb2BlockComplexEvent;
+    FOnSelect: TNotifyEvent;
     procedure ClearItems;
     procedure BuildItems;
     procedure BuildViews;
     procedure LayoutViews;
+    procedure UpdateVisibleViews;
+    procedure EnsureView(AIndex: Integer);
+    procedure ReleaseView(AIndex: Integer);
+    procedure ScrollIndexIntoView(AIndex: Integer);
     procedure ViewClicked(AView: TFb2BlockView);
     procedure ViewActivated(AView: TFb2BlockView);
     procedure MemoChanged(Sender: TObject);
@@ -95,9 +112,13 @@ type
     procedure SetStatus(const AText: UnicodeString);
     procedure NotifyChanged;
     function MeasureCanvas: TCanvas;
+    procedure DragOverView(AView: TFb2BlockView; ASource: TObject;
+      X, Y: Integer; State: TDragState; var Accept: Boolean);
+    procedure DropOnView(AView: TFb2BlockView; ASource: TObject; X, Y: Integer);
   protected
     procedure Resize; override;
   public
+    procedure ScrollBy(DeltaX, DeltaY: Integer); override;
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
     procedure SetDocument(ADoc: TFb2Document);
@@ -111,6 +132,11 @@ type
       const ALinkType: UnicodeString = ''): Boolean;
     function RemoveStyleFromSelection(const ATag: UnicodeString;
       const AStyleName: UnicodeString = ''): Boolean;
+    function InlineImageAtCaret(out AHref, AAlt: UnicodeString): Boolean;
+    function SetInlineImageAtCaret(const AHref,
+      AAlt: UnicodeString): Boolean;
+    { Переместить блок (перетаскиванием) на место целевого индекса. }
+    function DragMoveBlock(ASourceIndex, ATargetIndex: Integer): Boolean;
     function BlockCount: Integer;
     function BlockItem(AIndex: Integer): TFb2BlockItem;
     function BlockView(AIndex: Integer): TFb2BlockView;
@@ -127,6 +153,7 @@ type
     property OnStatus: TFb2BlockStatusEvent read FOnStatus write FOnStatus;
     property OnEditComplex: TFb2BlockComplexEvent read FOnEditComplex
       write FOnEditComplex;
+    property OnSelect: TNotifyEvent read FOnSelect write FOnSelect;
   end;
 
 implementation
@@ -294,10 +321,23 @@ constructor TFb2BlockView.Create(AOwner: TComponent; AList: TFb2BlockList;
 begin
   inherited Create(AOwner);
   FList := AList;
-  FItem := AItem;
+  FItem := nil;
   Parent := AList;
   TabStop := True;
-  Font.Assign(AList.Font);
+  ControlStyle := ControlStyle + [csClickEvents];
+  DragMode := dmAutomatic;
+  OnClick := @ViewClick;
+  OnDblClick := @ViewDblClick;
+  OnKeyDown := @ViewKeyDown;
+  OnDragOver := @ViewDragOver;
+  OnDragDrop := @ViewDragDrop;
+  AssignItem(AItem);
+end;
+
+procedure TFb2BlockView.AssignItem(AItem: TFb2BlockItem);
+begin
+  FItem := AItem;
+  Font.Assign(FList.Font);
   if FItem <> nil then
     case FItem.Kind of
       fbkTitle:
@@ -313,9 +353,9 @@ begin
           Font.Color := clGray;
         end;
     end;
-  OnClick := @ViewClick;
-  OnDblClick := @ViewDblClick;
-  OnKeyDown := @ViewKeyDown;
+  FSelected := False;
+  FEditing := False;
+  Invalidate;
 end;
 
 procedure TFb2BlockView.ViewClick(Sender: TObject);
@@ -336,6 +376,18 @@ begin
     FList.ViewActivated(Self);
     Key := 0;
   end;
+end;
+
+procedure TFb2BlockView.ViewDragOver(Sender: TObject; Source: TObject;
+  X, Y: Integer; State: TDragState; var Accept: Boolean);
+begin
+  FList.DragOverView(Self, Source, X, Y, State, Accept);
+end;
+
+procedure TFb2BlockView.ViewDragDrop(Sender: TObject; Source: TObject;
+  X, Y: Integer);
+begin
+  FList.DropOnView(Self, Source, X, Y);
 end;
 
 procedure TFb2BlockView.SetSelected(const Value: Boolean);
@@ -539,6 +591,8 @@ begin
     Result := ContainerPreview('[Эпиграф]', TEpigraph(Obj).Items)
   else if Obj is TTitle then
     Result := '[Заголовок]'
+  else if Obj is TUnknownBlock then
+    Result := '[Неизвестный элемент: ' + TUnknownBlock(Obj).TagName + ']'
   else
     Result := '[Блок]';
 end;
@@ -547,11 +601,14 @@ constructor TFb2BlockList.Create(AOwner: TComponent);
 begin
   inherited Create(AOwner);
   FItems := TList.Create;
-  FViews := TList.Create;
+  FPool := TList.Create;
+  SetLength(FViews, 0);
   FMeasure := TBitmap.Create;
   FMeasure.SetSize(1, 1);
   FSelected := -1;
   FEditIndex := -1;
+  FLayoutWidth := -1;
+  FTotalHeight := 0;
   AutoScroll := True;
   BorderStyle := bsNone;
   Color := clWhite;
@@ -559,15 +616,30 @@ begin
   Font.Size := 10;
   FMeasure.Canvas.Font.Assign(Font);
   HorzScrollBar.Visible := False;
+  { Невидимый распорный контрол держит диапазон прокрутки на полную высоту
+    списка, пока реальные виды создаются только для видимой области. }
+  FSpacer := TPanel.Create(Self);
+  FSpacer.Parent := Self;
+  FSpacer.BevelOuter := bvNone;
+  FSpacer.Caption := '';
+  FSpacer.SetBounds(0, 0, 1, 1);
+  { Скрытый вид-измеритель: считает высоту блоков без создания всех видов. }
+  FMeasureView := TFb2BlockView.Create(Self, Self, nil);
+  FMeasureView.Visible := False;
 end;
 
 destructor TFb2BlockList.Destroy;
 begin
-  FinishEdit;
-  FreeAndNil(FEditMemo);
+  if FEditMemo <> nil then
+    FEditMemo.Visible := False;
+  FEditIndex := -1;
+  FEditItem := nil;
+  FEditNodes := nil;
   ClearItems;
+  FreeAndNil(FEditMemo);
+  FreeAndNil(FMeasureView);
+  FreeAndNil(FPool);
   FreeAndNil(FMeasure);
-  FreeAndNil(FViews);
   FreeAndNil(FItems);
   inherited Destroy;
 end;
@@ -583,11 +655,22 @@ var
 begin
   FBusy := True;
   try
-    if FViews <> nil then
+    if FEditMemo <> nil then
+      FEditMemo.Visible := False;
+    for I := 0 to High(FViews) do
+      if FViews[I] <> nil then
+      begin
+        FViews[I].Free;
+        FViews[I] := nil;
+      end;
+    SetLength(FViews, 0);
+    SetLength(FHeights, 0);
+    SetLength(FTops, 0);
+    if FPool <> nil then
     begin
-      for I := 0 to FViews.Count - 1 do
-        TFb2BlockView(FViews[I]).Free;
-      FViews.Clear;
+      for I := 0 to FPool.Count - 1 do
+        TObject(FPool[I]).Free;
+      FPool.Clear;
     end;
     if FItems <> nil then
     begin
@@ -599,6 +682,10 @@ begin
     FEditIndex := -1;
     FEditItem := nil;
     FEditNodes := nil;
+    FLayoutWidth := -1;
+    FTotalHeight := 0;
+    if FSpacer <> nil then
+      FSpacer.SetBounds(0, 0, 1, 1);
   finally
     FBusy := False;
   end;
@@ -686,50 +773,179 @@ var
 begin
   FBusy := True;
   try
+    SetLength(FViews, FItems.Count);
+    SetLength(FHeights, FItems.Count);
+    SetLength(FTops, FItems.Count);
     for I := 0 to FItems.Count - 1 do
-      FViews.Add(TFb2BlockView.Create(Self, Self,
-        TFb2BlockItem(FItems[I])));
+    begin
+      FViews[I] := nil;
+      FHeights[I] := 16;
+      FTops[I] := 4;
+    end;
+    FLayoutWidth := -1;
   finally
     FBusy := False;
+  end;
+end;
+
+procedure TFb2BlockList.EnsureView(AIndex: Integer);
+var
+  View: TFb2BlockView;
+  W: Integer;
+begin
+  if (AIndex < 0) or (AIndex >= FItems.Count) or
+     (AIndex >= Length(FViews)) then
+    Exit;
+  if FViews[AIndex] <> nil then
+    Exit;
+  if FPool.Count > 0 then
+  begin
+    View := TFb2BlockView(FPool[FPool.Count - 1]);
+    FPool.Delete(FPool.Count - 1);
+    View.AssignItem(TFb2BlockItem(FItems[AIndex]));
+  end
+  else
+    View := TFb2BlockView.Create(Self, Self, TFb2BlockItem(FItems[AIndex]));
+  W := ClientWidth - 12;
+  if W < 120 then
+    W := 120;
+  if AIndex < Length(FHeights) then
+    View.SetBounds(6, FTops[AIndex], W, FHeights[AIndex])
+  else
+    View.SetBounds(6, 4, W, 16);
+  View.Visible := True;
+  View.Selected := (AIndex = FSelected);
+  View.Editing := (AIndex = FEditIndex);
+  FViews[AIndex] := View;
+  if (FEditMemo <> nil) and (AIndex = FEditIndex) then
+    FEditMemo.SetBounds(View.Left, View.Top, View.Width,
+      Max(View.Height, 26));
+end;
+
+procedure TFb2BlockList.ReleaseView(AIndex: Integer);
+var
+  View: TFb2BlockView;
+begin
+  if (AIndex < 0) or (AIndex >= Length(FViews)) then
+    Exit;
+  View := FViews[AIndex];
+  if (View = nil) or (AIndex = FEditIndex) then
+    Exit;
+  FViews[AIndex] := nil;
+  View.Visible := False;
+  View.Selected := False;
+  View.Editing := False;
+  FPool.Add(View);
+end;
+
+procedure TFb2BlockList.UpdateVisibleViews;
+var
+  I, First, Last, TopPos, BottomPos: Integer;
+begin
+  if FBusy or FInLayout or (FItems.Count = 0) or
+     (Length(FViews) <> FItems.Count) then
+    Exit;
+  FInLayout := True;
+  try
+    TopPos := 0;
+    if VertScrollBar <> nil then
+      TopPos := VertScrollBar.Position;
+    BottomPos := TopPos + ClientHeight;
+    if ClientHeight <= 0 then
+      BottomPos := TopPos + 600;
+    First := -1;
+    Last := -1;
+    for I := 0 to FItems.Count - 1 do
+      if (FTops[I] + FHeights[I] >= TopPos - 80) and
+         (FTops[I] <= BottomPos + 80) then
+      begin
+        if First < 0 then
+          First := I;
+        Last := I;
+      end;
+    if Last < First then
+    begin
+      if TopPos >= FTotalHeight - 20 then
+        First := FItems.Count - 1
+      else
+        First := 0;
+      Last := First;
+    end;
+    for I := 0 to FItems.Count - 1 do
+      if (FViews[I] <> nil) and ((I < First) or (I > Last)) and
+         (I <> FEditIndex) then
+        ReleaseView(I);
+    for I := First to Last do
+      EnsureView(I);
+    if (FEditIndex >= 0) and (FEditIndex < FItems.Count) then
+      EnsureView(FEditIndex);
+    if (FSelected >= 0) and (FSelected < Length(FViews)) and
+       (FViews[FSelected] <> nil) then
+      FViews[FSelected].Selected := True;
+  finally
+    FInLayout := False;
   end;
 end;
 
 procedure TFb2BlockList.LayoutViews;
 var
   I, Y, W, H: Integer;
-  View: TFb2BlockView;
 begin
-  if FViews = nil then
+  if FItems = nil then
     Exit;
   if FBusy or FInLayout then
+    Exit;
+  if Length(FViews) <> FItems.Count then
     Exit;
   FInLayout := True;
   try
     W := ClientWidth - 12;
     if W < 120 then
       W := 120;
+    SetLength(FHeights, FItems.Count);
+    SetLength(FTops, FItems.Count);
     Y := 4;
-    for I := 0 to FViews.Count - 1 do
+    for I := 0 to FItems.Count - 1 do
     begin
-      View := TFb2BlockView(FViews[I]);
-      H := View.CalcHeight(W);
+      if FMeasureView <> nil then
+      begin
+        FMeasureView.AssignItem(TFb2BlockItem(FItems[I]));
+        H := FMeasureView.CalcHeight(W);
+      end
+      else
+        H := 16;
       if H < 16 then
         H := 16;
-      { Одним SetBounds: промежуточная высота 16 заставляла AutoScroll
-        прятать/показывать полосу прокрутки и зацикливать раскладку. }
-      View.SetBounds(6, Y, W, H);
+      FHeights[I] := H;
+      FTops[I] := Y;
       Inc(Y, H + 2);
     end;
-    if (FEditMemo <> nil) and (FEditIndex >= 0) and
-       (FEditIndex < FViews.Count) then
-    begin
-      View := TFb2BlockView(FViews[FEditIndex]);
-      FEditMemo.SetBounds(View.Left, View.Top, View.Width,
-        Max(View.Height, 26));
-    end;
+    FTotalHeight := Y;
+    FLayoutWidth := W;
+    { Распорный контрол задаёт полную высоту для AutoScroll. }
+    if FSpacer <> nil then
+      FSpacer.SetBounds(0, 0, 1, Max(1, Y));
+    if (VertScrollBar <> nil) and HandleAllocated and
+       (VertScrollBar.Position > Max(0, Y - ClientHeight)) then
+      VertScrollBar.Position := Max(0, Y - ClientHeight);
   finally
     FInLayout := False;
   end;
+  UpdateVisibleViews;
+  if (FEditMemo <> nil) and FEditMemo.Visible and (FEditIndex >= 0) and
+     (FEditIndex < Length(FViews)) then
+  begin
+    EnsureView(FEditIndex);
+    if FViews[FEditIndex] <> nil then
+      FEditMemo.SetBounds(6, FTops[FEditIndex], Max(120, ClientWidth - 12),
+        Max(FHeights[FEditIndex], 26));
+  end;
+end;
+
+procedure TFb2BlockList.ScrollBy(DeltaX, DeltaY: Integer);
+begin
+  inherited ScrollBy(DeltaX, DeltaY);
+  UpdateVisibleViews;
 end;
 
 procedure TFb2BlockList.Resize;
@@ -750,8 +966,9 @@ begin
     редактор и пересобираем список. }
   if FEditMemo <> nil then
     FEditMemo.Visible := False;
-  if (FEditIndex >= 0) and (FEditIndex < FViews.Count) then
-    TFb2BlockView(FViews[FEditIndex]).Editing := False;
+  if (FEditIndex >= 0) and (FEditIndex < Length(FViews)) and
+     (FViews[FEditIndex] <> nil) then
+    FViews[FEditIndex].Editing := False;
   FEditIndex := -1;
   FEditItem := nil;
   FEditNodes := nil;
@@ -761,8 +978,10 @@ begin
   begin
     BuildItems;
     BuildViews;
+    if (VertScrollBar <> nil) and HandleAllocated then
+      VertScrollBar.Position := 0;
     LayoutViews;
-    if FViews.Count > 0 then
+    if FItems.Count > 0 then
       SetSelectedIndex(0);
   end;
 end;
@@ -771,21 +990,42 @@ procedure TFb2BlockList.RefreshViews;
 var
   I: Integer;
 begin
-  for I := 0 to FViews.Count - 1 do
-    TFb2BlockView(FViews[I]).Invalidate;
+  for I := 0 to High(FViews) do
+    if FViews[I] <> nil then
+      FViews[I].Invalidate;
 end;
 
 procedure TFb2BlockList.SetSelectedIndex(AValue: Integer);
 var
   I: Integer;
 begin
-  if (AValue < -1) or (AValue >= FViews.Count) then
+  if (AValue < -1) or (AValue >= FItems.Count) then
     Exit;
   if FSelected = AValue then
     Exit;
   FSelected := AValue;
-  for I := 0 to FViews.Count - 1 do
-    TFb2BlockView(FViews[I]).Selected := (I = FSelected);
+  for I := 0 to High(FViews) do
+    if FViews[I] <> nil then
+      FViews[I].Selected := (I = FSelected);
+end;
+
+procedure TFb2BlockList.ScrollIndexIntoView(AIndex: Integer);
+var
+  TopPos, BottomPos: Integer;
+begin
+  if (AIndex < 0) or (AIndex >= FItems.Count) or
+     (AIndex >= Length(FTops)) then
+    Exit;
+  TopPos := FTops[AIndex];
+  BottomPos := TopPos + FHeights[AIndex];
+  if VertScrollBar <> nil then
+  begin
+    if TopPos < VertScrollBar.Position then
+      VertScrollBar.Position := TopPos
+    else if BottomPos > VertScrollBar.Position + ClientHeight then
+      VertScrollBar.Position := Max(0, BottomPos - ClientHeight);
+  end;
+  UpdateVisibleViews;
 end;
 
 procedure TFb2BlockList.SetStatus(const AText: UnicodeString);
@@ -815,10 +1055,14 @@ end;
 
 function TFb2BlockList.BlockView(AIndex: Integer): TFb2BlockView;
 begin
-  if (AIndex < 0) or (AIndex >= FViews.Count) then
+  if (AIndex < 0) or (AIndex >= FItems.Count) or
+     (AIndex >= Length(FViews)) then
     Result := nil
   else
-    Result := TFb2BlockView(FViews[AIndex]);
+  begin
+    EnsureView(AIndex);
+    Result := FViews[AIndex];
+  end;
 end;
 
 function TFb2BlockList.SelectedItem: TFb2BlockItem;
@@ -844,6 +1088,8 @@ end;
 procedure TFb2BlockList.SelectBlockIndex(AIndex: Integer);
 begin
   SetSelectedIndex(AIndex);
+  if (AIndex >= 0) and (AIndex < FItems.Count) then
+    ScrollIndexIntoView(AIndex);
 end;
 
 function TFb2BlockList.InsertNoteLink(const ANoteText: UnicodeString;
@@ -867,7 +1113,9 @@ procedure TFb2BlockList.ViewClicked(AView: TFb2BlockView);
 var
   Idx: Integer;
 begin
-  Idx := FViews.IndexOf(AView);
+  if (AView = nil) or (AView.Item = nil) then
+    Exit;
+  Idx := FItems.IndexOf(AView.Item);
   if Idx < 0 then
     Exit;
   if (FEditIndex <> -1) and (FEditIndex <> Idx) then
@@ -876,19 +1124,23 @@ begin
   if AView.CanFocus then
     AView.SetFocus;
   if TFb2BlockItem(FItems[Idx]).CanEdit then
-    SetStatus('Двойной клик или Enter — редактировать блок')
+    SetStatus('Двойной клик или Enter — редактировать блок; перетаскивание — переместить')
   else if TFb2BlockItem(FItems[Idx]).Kind in [fbkEpigraph, fbkCite, fbkPoem,
     fbkTable, fbkImage] then
     SetStatus('Двойной клик или Enter — открыть редактор блока')
   else
     SetStatus('Блок только для просмотра (пустая строка / служебный блок)');
+  if Assigned(FOnSelect) then
+    FOnSelect(Self);
 end;
 
 procedure TFb2BlockList.ViewActivated(AView: TFb2BlockView);
 var
   Idx: Integer;
 begin
-  Idx := FViews.IndexOf(AView);
+  if (AView = nil) or (AView.Item = nil) then
+    Exit;
+  Idx := FItems.IndexOf(AView.Item);
   if Idx < 0 then
     Exit;
   EditBlock(Idx);
@@ -909,12 +1161,14 @@ begin
     begin
       if (FEditMemo <> nil) and (FEditIndex <> -1) then
         FinishEdit;
-      SetSelectedIndex(AIndex);
+      SelectBlockIndex(AIndex);
       FOnEditComplex(Self, Item);
       Exit;
     end;
     if Item.Kind = fbkEmptyLine then
       SetStatus('Пустая строка: удалить или переместить кнопками блоков')
+    else if Item.Kind = fbkOther then
+      SetStatus('Неизвестный/служебный блок: можно удалить или переместить')
     else
       SetStatus('Для этого блока редактор не предусмотрен');
     Exit;
@@ -941,6 +1195,10 @@ begin
     FEditMemo.Visible := False;
   end;
   SetSelectedIndex(AIndex);
+  ScrollIndexIntoView(AIndex);
+  EnsureView(AIndex);
+  if (AIndex >= Length(FViews)) or (FViews[AIndex] = nil) then
+    Exit;
   FEditItem := Item;
   FEditNodes := Item.InlineNodes;
   FEditIndex := AIndex;
@@ -951,7 +1209,7 @@ begin
   finally
     FEditLoading := False;
   end;
-  View := TFb2BlockView(FViews[AIndex]);
+  View := FViews[AIndex];
   View.Editing := True;
   FEditMemo.SetBounds(View.Left, View.Top, View.Width, Max(View.Height, 26));
   FEditMemo.Visible := True;
@@ -1006,7 +1264,6 @@ end;
 procedure TFb2BlockList.FinishEdit;
 var
   Idx: Integer;
-  View: TFb2BlockView;
 begin
   Idx := FEditIndex;
   if FEditMemo <> nil then
@@ -1014,11 +1271,8 @@ begin
   FEditIndex := -1;
   FEditItem := nil;
   FEditNodes := nil;
-  if (Idx >= 0) and (Idx < FViews.Count) then
-  begin
-    View := TFb2BlockView(FViews[Idx]);
-    View.Editing := False;
-  end;
+  if (Idx >= 0) and (Idx < Length(FViews)) and (FViews[Idx] <> nil) then
+    FViews[Idx].Editing := False;
   LayoutViews;
 end;
 
@@ -1076,6 +1330,124 @@ begin
   FDoc.RemoveInlineStyle(FEditNodes, Pos, Len, ATag, AStyleName);
   RefreshViews;
   Result := True;
+end;
+
+function TFb2BlockList.InlineImageAtCaret(out AHref,
+  AAlt: UnicodeString): Boolean;
+var
+  Node: TStyleNode;
+  Pos: Integer;
+begin
+  Result := False;
+  AHref := '';
+  AAlt := '';
+  if (FEditMemo = nil) or not FEditMemo.Visible or (FEditNodes = nil) then
+    Exit;
+  Pos := FEditMemo.SelStart;
+  Node := InlineNodeAt(FEditNodes, Pos);
+  if (Node = nil) or (Node.Tag <> 'image') then
+    Exit;
+  AHref := Node.ImageHref;
+  AAlt := Node.ImageAlt;
+  Result := True;
+end;
+
+function TFb2BlockList.SetInlineImageAtCaret(const AHref,
+  AAlt: UnicodeString): Boolean;
+var
+  Node: TStyleNode;
+  Pos: Integer;
+begin
+  Result := False;
+  if (FDoc = nil) or (FEditMemo = nil) or not FEditMemo.Visible or
+     (FEditNodes = nil) then
+  begin
+    SetStatus('Сначала откройте блок на правку и поставьте курсор на картинку');
+    Exit;
+  end;
+  Pos := FEditMemo.SelStart;
+  Node := InlineNodeAt(FEditNodes, Pos);
+  if (Node = nil) or (Node.Tag <> 'image') then
+  begin
+    SetStatus('Поставьте курсор на символ □ (inline-картинка) в тексте');
+    Exit;
+  end;
+  Result := FDoc.SetInlineImageHref(FEditNodes, Pos, AHref, AAlt);
+  if Result then
+  begin
+    RefreshViews;
+    SetStatus('Inline-картинка обновлена');
+  end;
+end;
+
+procedure TFb2BlockList.DragOverView(AView: TFb2BlockView; ASource: TObject;
+  X, Y: Integer; State: TDragState; var Accept: Boolean);
+var
+  SrcItem, DstItem: TFb2BlockItem;
+begin
+  Accept := False;
+  if (FDoc = nil) or (FSection = nil) or not (ASource is TFb2BlockView) then
+    Exit;
+  if ASource = AView then
+    Exit;
+  SrcItem := TFb2BlockView(ASource).Item;
+  DstItem := AView.Item;
+  if (SrcItem = nil) or (DstItem = nil) or (SrcItem.Block = nil) or
+     (DstItem.Block = nil) then
+    Exit;
+  if (FSection.Content.IndexOf(SrcItem.Block) < 0) or
+     (FSection.Content.IndexOf(DstItem.Block) < 0) then
+    Exit;
+  Accept := True;
+  SetStatus('Отпустите, чтобы переместить блок');
+end;
+
+function TFb2BlockList.DragMoveBlock(ASourceIndex, ATargetIndex: Integer): Boolean;
+var
+  SrcItem, DstItem: TFb2BlockItem;
+  SrcIdx, DstIdx, NewIdx, Delta: Integer;
+begin
+  Result := False;
+  if (FDoc = nil) or (FSection = nil) or (ASourceIndex < 0) or
+     (ATargetIndex < 0) or (ASourceIndex >= FItems.Count) or
+     (ATargetIndex >= FItems.Count) or (ASourceIndex = ATargetIndex) then
+    Exit;
+  SrcItem := TFb2BlockItem(FItems[ASourceIndex]);
+  DstItem := TFb2BlockItem(FItems[ATargetIndex]);
+  if (SrcItem.Block = nil) or (DstItem.Block = nil) then
+    Exit;
+  SrcIdx := FSection.Content.IndexOf(SrcItem.Block);
+  DstIdx := FSection.Content.IndexOf(DstItem.Block);
+  if (SrcIdx < 0) or (DstIdx < 0) or (SrcIdx = DstIdx) then
+    Exit;
+  { Перетаскивание на целевой блок ставит исходный на его место. }
+  Delta := DstIdx - SrcIdx;
+  if not FDoc.MoveBlock(FSection, SrcItem.Block, Delta) then
+    Exit;
+  ShowSection(FSection);
+  NewIdx := IndexOfBlock(SrcItem.Block);
+  if NewIdx >= 0 then
+    SelectBlockIndex(NewIdx);
+  NotifyChanged;
+  SetStatus('Блок перемещён');
+  Result := True;
+end;
+
+procedure TFb2BlockList.DropOnView(AView: TFb2BlockView; ASource: TObject;
+  X, Y: Integer);
+var
+  SrcIdx, DstIdx: Integer;
+begin
+  if (FDoc = nil) or (FSection = nil) or not (ASource is TFb2BlockView) then
+    Exit;
+  if ASource = AView then
+    Exit;
+  if (TFb2BlockView(ASource).Item = nil) or (AView.Item = nil) then
+    Exit;
+  SrcIdx := FItems.IndexOf(TFb2BlockView(ASource).Item);
+  DstIdx := FItems.IndexOf(AView.Item);
+  if (SrcIdx >= 0) and (DstIdx >= 0) then
+    DragMoveBlock(SrcIdx, DstIdx);
 end;
 
 end.

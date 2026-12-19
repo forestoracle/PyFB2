@@ -1026,6 +1026,319 @@ begin
   end;
 end;
 
+procedure WriteUtf8File(const APath: string; const AText: UnicodeString);
+var
+  FS: TFileStream;
+  Raw: RawByteString;
+begin
+  FS := TFileStream.Create(APath, fmCreate);
+  try
+    Raw := UTF8Encode(AText);
+    if Raw <> '' then
+      FS.WriteBuffer(Raw[1], Length(Raw));
+  finally
+    FS.Free;
+  end;
+end;
+
+procedure TestM4SearchReplace;
+var
+  Doc: TFb2Document;
+  Sec, S2: TSection;
+  P, P2: TParagraph;
+  Matches, Matches2: TFb2SearchMatches;
+  N: Integer;
+  SN: TStyleNode;
+  Issues: TTextList;
+begin
+  WriteLn('--- M4: новая книга, поиск/замена, обложка, inline-картинка');
+  Doc := TFb2Document.Create;
+  Issues := TTextList.Create;
+  try
+    Ok(Doc.NewBook('Книга про Лису', 'Иван'), 'NewBook: создана');
+    Ok(Doc.Modified, 'NewBook: Modified=True');
+    Ok((Doc.Book <> nil) and (Doc.Book.Description <> nil) and
+       (Doc.Book.Description.TitleInfo <> nil) and
+       (Doc.Book.Description.TitleInfo.BookTitle <> nil) and
+       (Doc.Book.Description.TitleInfo.BookTitle.Value = 'Книга про Лису'),
+       'NewBook: book-title');
+    Ok((Doc.Book.Description.TitleInfo.Authors.Count = 1) and
+       (TAuthor(Doc.Book.Description.TitleInfo.Authors[0]).FirstName = 'Иван'),
+       'NewBook: автор');
+    Ok((Doc.Book.Bodies.Count = 1) and
+       (TBody(Doc.Book.Bodies[0]).Sections.Count = 1),
+       'NewBook: тело и секция');
+    Ok(ValidateBook(Doc.Book, Issues), 'NewBook: ValidateBook без ошибок');
+    Ok(Doc.ToXml <> '', 'NewBook: ToXml непустой');
+
+    Sec := TSection(TBody(Doc.Book.Bodies[0]).Sections[0]);
+    P := TParagraph(Sec.Content[0]);
+    Doc.SetSectionTitle(Sec, 'Лиса в лесу');
+    Doc.SetParagraphText(P, 'Лиса и ЛИСА. Лисёнок спит.');
+
+    Matches := Doc.FindAll('лиса', False);
+    Ok(Length(Matches) = 3, 'FindAll: без регистра — 3');
+    Ok((Length(Matches) > 0) and Matches[0].InTitle and
+       (Matches[0].Section = Sec), 'FindAll: заголовок первым');
+    Ok((Length(Matches) > 0) and (Matches[0].Context <> ''),
+       'FindAll: контекст заполнен');
+    Matches2 := Doc.FindAll('Лиса', True);
+    Ok(Length(Matches2) = 2, 'FindAll: с регистром — 2');
+    Matches2 := Doc.FindAll('лисёнок', False);
+    Ok(Length(Matches2) = 1, 'FindAll: «ё» без регистра');
+    Matches2 := Doc.FindAll('нет-такого', False);
+    Ok(Length(Matches2) = 0, 'FindAll: пустой результат');
+
+    Matches := Doc.FindAll('Лиса', True);
+    Ok(Doc.ReplaceRange(Matches[0].Nodes, Matches[0].Pos, Matches[0].Len,
+      'Волк'), 'ReplaceRange: замена в заголовке');
+    Eq(InlineText(TParagraph(Sec.Title.Items[0]).Content), 'Волк в лесу',
+      'ReplaceRange: заголовок изменён');
+
+    { Замена внутри стиля сохраняет стиль. }
+    P2 := TParagraph.Create;
+    SN := TStyleNode.Create('strong');
+    SN.Children.Add(TStyleNode.Create(TEXT_NODE_NAME, 'Жирный'));
+    P2.Content.Clear;
+    P2.Content.Add(SN);
+    Ok(Doc.AddBlock(Sec, P2), 'AddBlock: абзац со стилем');
+    Matches2 := Doc.FindAll('Жирный', True);
+    Ok(Length(Matches2) = 1, 'FindAll: слово в strong');
+    if Length(Matches2) = 1 then
+    begin
+      Ok(Doc.ReplaceRange(Matches2[0].Nodes, Matches2[0].Pos,
+        Matches2[0].Len, 'Толстый'), 'ReplaceRange: в strong');
+      SN := FindStyleIn(P2.Content, 'strong');
+      Ok((SN <> nil) and (InlineText(SN.Children) = 'Толстый'),
+        'ReplaceRange: стиль strong сохранён');
+    end;
+
+    N := Doc.ReplaceAll('лис', 'кот', False);
+    Ok(N = 3, 'ReplaceAll: заменено 3');
+    Eq(InlineText(P.Content), 'кота и котА. котёнок спит.',
+      'ReplaceAll: текст абзаца');
+    Ok(Doc.CanUndo, 'ReplaceAll: есть undo');
+    Doc.Undo;
+    Sec := TSection(TBody(Doc.Book.Bodies[0]).Sections[0]);
+    P := TParagraph(Sec.Content[0]);
+    Eq(InlineText(P.Content), 'Лиса и ЛИСА. Лисёнок спит.',
+      'ReplaceAll: Undo восстановил абзац');
+
+    { Обложка. }
+    Doc.SetCoverImage('#cover.png', 'Обложка');
+    Ok((Doc.Book.Description.TitleInfo.Coverpage <> nil) and
+       (Doc.Book.Description.TitleInfo.Coverpage.Images.Count = 1) and
+       (TInlineImage(Doc.Book.Description.TitleInfo.Coverpage.Images[0]).Href =
+         '#cover.png'), 'SetCoverImage: установлена');
+    Ok(Pos('<coverpage', Doc.ToXml) > 0, 'SetCoverImage: в XML');
+    Doc.SetCoverImage('', '');
+    Ok(Doc.Book.Description.TitleInfo.Coverpage = nil,
+      'SetCoverImage: удалена');
+
+    { Inline-картинка. }
+    Sec := TSection(TBody(Doc.Book.Bodies[0]).Sections[0]);
+    P2 := TParagraph.Create;
+    Doc.AddBlock(Sec, P2);
+    P2.Content.Clear;
+    P2.Content.Add(TStyleNode.Create(TEXT_NODE_NAME, 'До '));
+    SN := TStyleNode.Create('image');
+    SN.ImageHref := '#a.png';
+    SN.ImageAlt := 'a';
+    P2.Content.Add(SN);
+    P2.Content.Add(TStyleNode.Create(TEXT_NODE_NAME, ' после'));
+    Ok(Doc.SetInlineImageHref(P2.Content, 3, '#b.png', 'b'),
+      'SetInlineImageHref: image в позиции 3');
+    SN := InlineNodeAt(P2.Content, 3);
+    Ok((SN <> nil) and (SN.Tag = 'image') and (SN.ImageHref = '#b.png') and
+       (SN.ImageAlt = 'b'), 'SetInlineImageHref: поля изменены');
+    Ok(not Doc.SetInlineImageHref(P2.Content, 0, '#c.png', 'c'),
+      'SetInlineImageHref: не image -> False');
+    Ok(not Doc.SetInlineImageHref(P2.Content, 99, '#c.png', 'c'),
+      'SetInlineImageHref: вне диапазона -> False');
+
+    { MoveSectionTo. }
+    Doc.NewBook('Секции', '');
+    Sec := TSection(TBody(Doc.Book.Bodies[0]).Sections[0]);
+    Doc.SetSectionTitle(Sec, 'S1');
+    Ok(Doc.AddSection(TBody(Doc.Book.Bodies[0]), nil) <> nil,
+      'MoveSectionTo: добавлена S2');
+    S2 := TSection(TBody(Doc.Book.Bodies[0]).Sections[1]);
+    Doc.SetSectionTitle(S2, 'S2');
+    Ok(not Doc.MoveSectionTo(TBody(Doc.Book.Bodies[0]), Sec, Sec),
+      'MoveSectionTo: в себя нельзя');
+    Ok(Doc.MoveSectionTo(TBody(Doc.Book.Bodies[0]), S2, Sec),
+      'MoveSectionTo: S2 внутрь S1');
+    Ok((Sec.Sections.IndexOf(S2) >= 0) and
+       (TBody(Doc.Book.Bodies[0]).Sections.IndexOf(S2) < 0),
+       'MoveSectionTo: S2 стала подсекцией S1');
+    Ok(not Doc.MoveSectionTo(TBody(Doc.Book.Bodies[0]), Sec, S2),
+      'MoveSectionTo: предок в потомка нельзя');
+    Ok(Doc.MoveSectionTo(TBody(Doc.Book.Bodies[0]), S2, nil),
+      'MoveSectionTo: S2 обратно на верх');
+    Ok(TBody(Doc.Book.Bodies[0]).Sections.IndexOf(S2) >= 0,
+      'MoveSectionTo: S2 снова в теле');
+  finally
+    Issues.Free;
+    Doc.Free;
+  end;
+end;
+
+procedure TestM3Tails;
+var
+  Doc: TFb2Document;
+  Sec: TSection;
+  Poem: TPoem;
+  Epi1, Epi2: TEpigraph;
+  St: TStanza;
+  Sub: TSubtitle;
+begin
+  WriteLn('--- M3-хвосты: эпиграфы стихотворения, подзаголовок строфы');
+  Doc := TFb2Document.Create;
+  try
+    Doc.NewBook('Стихи', '');
+    Sec := TSection(TBody(Doc.Book.Bodies[0]).Sections[0]);
+    Poem := TPoem.Create;
+    Ok(Doc.AddBlock(Sec, Poem), 'poem: добавлено в секцию');
+    Epi1 := TEpigraph(Doc.AddContainerBlock(Poem, 'epigraph', nil,
+      'Эпиграф 1'));
+    Ok((Epi1 <> nil) and (Poem.Epigraphs.Count = 1) and
+       (Poem.Epigraphs[0] = Epi1), 'poem: AddContainerBlock epigraph');
+    Eq(InlineText(TParagraph(Epi1.Items[0]).Content), 'Эпиграф 1',
+      'poem: текст эпиграфа');
+    Epi2 := TEpigraph(Doc.AddContainerBlock(Poem, 'epigraph', nil,
+      'Эпиграф 2'));
+    Ok((Epi2 <> nil) and (Poem.Epigraphs.Count = 2), 'poem: второй эпиграф');
+    Ok(Doc.MoveContainerItem(Poem, Epi2, -1) and
+       (Poem.Epigraphs[0] = Epi2), 'poem: MoveContainerItem эпиграфа');
+    Ok(Doc.DeleteContainerItem(Poem, Epi1) and
+       (Poem.Epigraphs.Count = 1) and (Poem.Epigraphs[0] = Epi2),
+       'poem: DeleteContainerItem эпиграфа');
+
+    St := TStanza(Doc.AddContainerBlock(Poem, 'stanza', nil, 'Строка 1'));
+    Ok(St <> nil, 'poem: строфа добавлена');
+    Sub := TSubtitle(Doc.AddContainerBlock(St, 'subtitle', nil,
+      'Подзаголовок строфы'));
+    Ok((Sub <> nil) and (St.Subtitle = Sub), 'stanza: подзаголовок добавлен');
+    Eq(InlineText(St.Subtitle.Content), 'Подзаголовок строфы',
+      'stanza: текст подзаголовка');
+    Ok(Doc.DeleteContainerItem(St, Sub) and (St.Subtitle = nil),
+      'stanza: подзаголовок удалён');
+    Ok(Doc.AddContainerBlock(St, 'subtitle', nil, 'Новый') <> nil,
+      'stanza: подзаголовок добавлен снова');
+  finally
+    Doc.Free;
+  end;
+end;
+
+procedure TestM4Unknown;
+const
+  Xml =
+    '<?xml version="1.0" encoding="utf-8"?>' +
+    '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" ' +
+    'xmlns:l="http://www.w3.org/1999/xlink" data-book="b1">' +
+    '<description><title-info><genre>prose</genre>' +
+    '<author><first-name>Иван</first-name></author>' +
+    '<book-title>Расширенная</book-title><lang>ru</lang></title-info>' +
+    '<document-info><author><nickname>x</nickname></author>' +
+    '<date value="2026-01-01">2026-01-01</date><id>u1</id>' +
+    '<version>1.0</version></document-info></description>' +
+    '<body data-body="bx"><section id="s1" data-sec="sx">' +
+    '<title><p>Заголовок</p></title>' +
+    '<p data-p="px">Текст <ext:tag xmlns:ext="urn:ext" data-i="ix">' +
+    'внутри</ext:tag> и <strong>жирный</strong>.</p>' +
+    '<aside data-x="y"><p>Неизвестный блок</p></aside>' +
+    '<extra-body>хвост тела</extra-body>' +
+    '</section></body>' +
+    '<binary id="b1" content-type="image/png">AA==</binary>' +
+    '</FictionBook>';
+var
+  Doc: TFb2Document;
+  Path: string;
+  OutXml: UnicodeString;
+  Sec: TSection;
+  P: TParagraph;
+  SN: TStyleNode;
+  CloneBook: TFictionBook;
+  CloneXml: UnicodeString;
+  W: TFb2Writer;
+  I: Integer;
+begin
+  WriteLn('--- M4: passthrough неизвестных элементов/атрибутов');
+  Path := UTF8Encode(TempFile('pyfb2_m4_unknown.fb2'));
+  WriteUtf8File(Path, UnicodeString(Xml));
+  Doc := TFb2Document.Create;
+  try
+    try
+      Doc.LoadFromFile(Path);
+    except
+      on E: Exception do
+      begin
+        Ok(False, 'Unknown: загрузка (' + E.Message + ')');
+        Exit;
+      end;
+    end;
+    Ok(Doc.Book <> nil, 'Unknown: книга загружена');
+    OutXml := Doc.ToXml;
+    Ok(Pos('data-book="b1"', OutXml) > 0,
+      'Unknown: атрибут корня сохранён');
+    Ok(Pos('data-body="bx"', OutXml) > 0,
+      'Unknown: атрибут body сохранён');
+    Ok(Pos('data-sec="sx"', OutXml) > 0,
+      'Unknown: атрибут section сохранён');
+    Ok(Pos('data-p="px"', OutXml) > 0,
+      'Unknown: атрибут p сохранён');
+    Ok((Pos('<aside data-x="y">', OutXml) > 0) and
+       (Pos('Неизвестный блок', OutXml) > 0),
+       'Unknown: блочный элемент сохранён');
+    Ok(Pos('data-i="ix"', OutXml) > 0,
+      'Unknown: inline-элемент/атрибут сохранён');
+    Ok(Pos('внутри', OutXml) > 0,
+      'Unknown: текст inline-элемента сохранён');
+    Ok(Pos('хвост тела', OutXml) > 0,
+      'Unknown: неизвестный дочерний элемент body сохранён');
+
+    Sec := FindSection(Doc.Book.Bodies, 's1');
+    Ok((Sec <> nil) and (Sec.Content.Count >= 2) and
+       (Sec.Content[1] is TUnknownBlock), 'Unknown: TUnknownBlock в модели');
+    P := FindParagraphInList(Sec.Content, 'p1');
+    if P = nil then
+      P := FindParagraphByPrefix(Sec.Content, 'Текст');
+    Ok(P <> nil, 'Unknown: абзац с inline-расширением найден');
+    if P <> nil then
+    begin
+      SN := nil;
+      for I := 0 to P.Content.Count - 1 do
+        if (P.Content[I] is TStyleNode) and
+           (TStyleNode(P.Content[I]).Tag <> TEXT_NODE_NAME) and
+           (TStyleNode(P.Content[I]).Tag <> 'strong') then
+        begin
+          SN := TStyleNode(P.Content[I]);
+          Break;
+        end;
+      Ok((SN <> nil) and (SN.ExtraAttrs <> nil) and
+         (SN.ExtraAttrs.Count > 0), 'Unknown: inline-узел с ExtraAttrs');
+    end;
+
+    CloneBook := TFictionBook(CloneObject(Doc.Book));
+    try
+      W := TFb2Writer.Create;
+      try
+        CloneXml := W.ToXML(CloneBook);
+      finally
+        W.Free;
+      end;
+      Ok((Pos('data-book="b1"', CloneXml) > 0) and
+         (Pos('<aside data-x="y">', CloneXml) > 0),
+         'Unknown: CloneObject копирует passthrough');
+    finally
+      CloneBook.Free;
+    end;
+  finally
+    Doc.Free;
+    SysUtils.DeleteFile(Path);
+  end;
+end;
+
 procedure SetupConsole;
 begin
   {$IFDEF WINDOWS}
@@ -1045,6 +1358,9 @@ begin
   TestXmlApply;
   TestM3Blocks;
   TestM3SectionsNotes;
+  TestM4SearchReplace;
+  TestM3Tails;
+  TestM4Unknown;
   WriteLn;
   WriteLn('Итого: OK ', Passes, ', FAIL ', Failures);
   if Failures = 0 then

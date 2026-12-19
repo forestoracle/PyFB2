@@ -19,12 +19,20 @@ interface
 uses
   { fb2_structures объявляет TAlign (выравнивание текста FB2), поэтому он
     подключается до Controls: иначе alLeft/alRight трактуются как FB2 TAlign. }
-  Classes, SysUtils, fb2_structures, fb2_inline, fb2_edit, fb2blocklist,
+  Classes, SysUtils, fb2_structures, fb2_inline, fb2_edit, fb2_clone,
+  fb2_writer, fb2blocklist,
   fb2blockeditors, fb2viewer, fb2metadatapanel,
   Controls, Graphics, Forms, StdCtrls, ComCtrls, ExtCtrls, Dialogs, LCLType,
   LazUTF8, SynEdit, SynHighlighterXML;
 
 type
+  { Якорь предпросмотра: блок/секция -> HTML id (M4). }
+  TPreviewAnchorItem = class
+  public
+    Anchor: UnicodeString;
+    Section: TSection;
+    Block: TFb2Object; { nil — заголовок секции }
+  end;
   { Данные узла дерева структуры. }
   TEditorTreeItem = class
   public
@@ -46,12 +54,15 @@ type
     FInfoText: UnicodeString;
     FPreviewDirty: Boolean;
     FPreviewTimer: TTimer;
+    FPreviewSyncTimer: TTimer;
+    FPreviewAnchors: TList;
+    FPreviewSyncing: Boolean;
     FOnModifiedChange: TNotifyEvent;
 
     { --- контролы ---------------------------------------------------- }
     FTopPanel: TPanel;
-    FBtnOpen, FBtnSave, FBtnSaveAs, FBtnUndo, FBtnRedo, FBtnValidate,
-    FBtnMeta: TButton;
+    FBtnNew, FBtnOpen, FBtnSave, FBtnSaveAs, FBtnUndo, FBtnRedo, FBtnValidate,
+    FBtnMeta, FBtnCover, FBtnFind: TButton;
     FStatus: TStatusBar;
     FStructPanel: TPanel;
     FStructLabel: TLabel;
@@ -65,7 +76,7 @@ type
     FTabBlocks, FTabSource: TTabSheet;
     FFormatPanel: TPanel;
     FBtnBold, FBtnItalic, FBtnStrike, FBtnCode, FBtnSub, FBtnSup,
-    FBtnLink: TButton;
+    FBtnLink, FBtnInlineImage: TButton;
     FHintLabel: TLabel;
     FBlockPanel: TPanel;
     FBlocks: TFb2BlockList;
@@ -74,6 +85,8 @@ type
     FSplitRight: TSplitter;
     FPreviewHost: TPanel;
     FPreviewLabel: TLabel;
+    FPreviewBar: TPanel;
+    FChkPreviewSection, FChkPreviewSync: TCheckBox;
     FPreview: TFb2Viewer;
 
     { --- построение интерфейса -------------------------------------- }
@@ -165,6 +178,28 @@ type
     function CurrentSection: TSection;
     function CurrentBody: TBody;
     procedure RefreshBlocksAndSelect(ASection: TSection; ABlock: TFb2Object);
+
+    { --- M4: новая книга, поиск, обложка, предпросмотр, drag&drop ------ }
+    procedure NewClick(Sender: TObject);
+    procedure FindClick(Sender: TObject);
+    procedure CoverClick(Sender: TObject);
+    procedure InlineImageClick(Sender: TObject);
+    procedure PreviewOptionsChanged(Sender: TObject);
+    procedure PreviewScrolled(Sender: TObject);
+    procedure PreviewSyncTimerTick(Sender: TObject);
+    procedure BlocksSelected(Sender: TObject);
+    procedure JumpPreviewToSelectedBlock;
+    procedure SyncBlockFromPreview;
+    function FindAnchorForItem(AItem: TFb2BlockItem): UnicodeString;
+    procedure ClearPreviewAnchors;
+    function BuildPreviewXml(AOnlySection: TSection;
+      out AXml: UnicodeString): Boolean;
+    procedure TreeDragOver(Sender, Source: TObject; X, Y: Integer;
+      State: TDragState; var Accept: Boolean);
+    procedure TreeDragDrop(Sender, Source: TObject; X, Y: Integer);
+    function MoveSectionByDrag(ASrcNode, ADstNode: TTreeNode): Boolean;
+    procedure RefreshAfterTextEdit(ASection: TSection; ABlock: TFb2Object;
+      AInTitle: Boolean);
   public
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
@@ -201,6 +236,21 @@ type
     function MoveSelectedSection(ADelta: Integer): Boolean;
     function IndentSelectedSection: Boolean;
     function OutdentSelectedSection: Boolean;
+
+    { --- M4: команды (доступны коду и тестам) ------------------------- }
+    function NewBook: Boolean;
+    { Выделить секцию/блок найденного вхождения (поиск M4). }
+    procedure GoToSearchMatch(const AMatch: TFb2SearchMatch);
+    { Обновить списки/предпросмотр после правки текста из поиска. }
+    procedure RefreshAfterSearchReplace(ASection: TSection;
+      ABlock: TFb2Object; AInTitle: Boolean);
+    { Переместить секцию перетаскиванием в дереве (M4; для тестов). }
+    function DragMoveSection(ASrcSection, ADstSection: TSection): Boolean;
+    { Включить/выключить предпросмотр только выбранной секции. }
+    procedure SetPreviewSectionOnly(AValue: Boolean);
+    { Открыть диалоги поиска/обложки (UI-команды; доступны тестам). }
+    procedure ShowFindDialog;
+    procedure ShowCoverEditor;
 
     property Document: TFb2Document read FDoc;
     property Blocks: TFb2BlockList read FBlocks;
@@ -324,12 +374,18 @@ begin
   FDoc := TFb2Document.Create;
   FDoc.OnChange := @DocumentChanged;
   FDoc.OnModifiedChange := @DocumentModifiedChanged;
+  FPreviewAnchors := TList.Create;
   BuildUi;
   FBlocks.SetDocument(FDoc);
   FPreviewTimer := TTimer.Create(Self);
   FPreviewTimer.Enabled := False;
   FPreviewTimer.Interval := 400;
   FPreviewTimer.OnTimer := @PreviewTimerTick;
+  FPreviewSyncTimer := TTimer.Create(Self);
+  FPreviewSyncTimer.Enabled := False;
+  FPreviewSyncTimer.Interval := 220;
+  FPreviewSyncTimer.OnTimer := @PreviewSyncTimerTick;
+  FPreview.AddScrollListener(@PreviewScrolled);
   UpdateActions;
   UpdateStatus;
 end;
@@ -338,10 +394,17 @@ destructor TFb2BookEditor.Destroy;
 begin
   if FPreviewTimer <> nil then
     FPreviewTimer.Enabled := False;
+  if FPreviewSyncTimer <> nil then
+    FPreviewSyncTimer.Enabled := False;
+  if FPreview <> nil then
+    FPreview.RemoveScrollListener(@PreviewScrolled);
   FDoc.OnChange := nil;
   FDoc.OnModifiedChange := nil;
   if FBlocks <> nil then
     FBlocks.ShowSection(nil); { освободить виды до освобождения книги }
+  ClearPreviewAnchors;
+  FreeAndNil(FPreviewAnchors);
+  FreeAndNil(FPreviewSyncTimer);
   FreeAndNil(FPreviewTimer);
   FreeAndNil(FDoc);
   inherited Destroy;
@@ -400,20 +463,32 @@ begin
   FTopPanel.BevelOuter := bvNone;
   FTopPanel.Caption := '';
 
-  FBtnOpen := NewButton(FTopPanel, 'Открыть…', 6, 5, 86);
+  FBtnNew := NewButton(FTopPanel, 'Новый', 6, 5, 62);
+  FBtnNew.Hint := 'Создать новую книгу с нуля';
+  FBtnNew.ShowHint := True;
+  FBtnNew.OnClick := @NewClick;
+  FBtnOpen := NewButton(FTopPanel, 'Открыть…', 72, 5, 86);
   FBtnOpen.OnClick := @OpenClick;
-  FBtnSave := NewButton(FTopPanel, 'Сохранить', 96, 5, 88);
+  FBtnSave := NewButton(FTopPanel, 'Сохранить', 162, 5, 88);
   FBtnSave.OnClick := @SaveClick;
-  FBtnSaveAs := NewButton(FTopPanel, 'Сохранить как…', 188, 5, 112);
+  FBtnSaveAs := NewButton(FTopPanel, 'Сохранить как…', 254, 5, 112);
   FBtnSaveAs.OnClick := @SaveAsClick;
-  FBtnUndo := NewButton(FTopPanel, 'Отменить', 314, 5, 80);
+  FBtnUndo := NewButton(FTopPanel, 'Отменить', 380, 5, 80);
   FBtnUndo.OnClick := @UndoClick;
-  FBtnRedo := NewButton(FTopPanel, 'Повторить', 398, 5, 80);
+  FBtnRedo := NewButton(FTopPanel, 'Повторить', 464, 5, 80);
   FBtnRedo.OnClick := @RedoClick;
-  FBtnValidate := NewButton(FTopPanel, 'Проверить', 492, 5, 82);
+  FBtnValidate := NewButton(FTopPanel, 'Проверить', 558, 5, 82);
   FBtnValidate.OnClick := @ValidateClick;
-  FBtnMeta := NewButton(FTopPanel, 'Описание…', 578, 5, 88);
+  FBtnMeta := NewButton(FTopPanel, 'Описание…', 644, 5, 88);
   FBtnMeta.OnClick := @MetaClick;
+  FBtnCover := NewButton(FTopPanel, 'Обложка…', 736, 5, 88);
+  FBtnCover.Hint := 'Выбрать/заменить/убрать обложку книги';
+  FBtnCover.ShowHint := True;
+  FBtnCover.OnClick := @CoverClick;
+  FBtnFind := NewButton(FTopPanel, 'Найти…', 828, 5, 72);
+  FBtnFind.Hint := 'Поиск и замена по тексту книги';
+  FBtnFind.ShowHint := True;
+  FBtnFind.OnClick := @FindClick;
 end;
 
 procedure TFb2BookEditor.BuildLeft;
@@ -453,6 +528,9 @@ begin
   FTree.ReadOnly := True;
   FTree.HideSelection := False;
   FTree.OnSelectionChanged := @TreeSelectionChanged;
+  FTree.DragMode := dmAutomatic;
+  FTree.OnDragOver := @TreeDragOver;
+  FTree.OnDragDrop := @TreeDragDrop;
 
   FSplitLeft := TSplitter.Create(Self);
   FSplitLeft.Parent := Self;
@@ -480,6 +558,30 @@ begin
   FPreviewLabel.Caption := ' Предпросмотр книги';
   FPreviewLabel.Font.Style := [fsBold];
   FPreviewLabel.Layout := tlCenter;
+
+  FPreviewBar := TPanel.Create(Self);
+  FPreviewBar.Parent := FPreviewHost;
+  FPreviewBar.Align := alTop;
+  FPreviewBar.Height := 28;
+  FPreviewBar.BevelOuter := bvNone;
+  FPreviewBar.Caption := '';
+
+  FChkPreviewSection := TCheckBox.Create(Self);
+  FChkPreviewSection.Parent := FPreviewBar;
+  FChkPreviewSection.SetBounds(4, 4, 112, 20);
+  FChkPreviewSection.Caption := 'Только секция';
+  FChkPreviewSection.Hint := 'Показывать в предпросмотре только выбранную секцию';
+  FChkPreviewSection.ShowHint := True;
+  FChkPreviewSection.OnClick := @PreviewOptionsChanged;
+
+  FChkPreviewSync := TCheckBox.Create(Self);
+  FChkPreviewSync.Parent := FPreviewBar;
+  FChkPreviewSync.SetBounds(122, 4, 190, 20);
+  FChkPreviewSync.Caption := 'Синхронизация с блоком';
+  FChkPreviewSync.Hint := 'Переходить к блоку в предпросмотре и выбирать блок при прокрутке';
+  FChkPreviewSync.ShowHint := True;
+  FChkPreviewSync.Checked := True;
+  FChkPreviewSync.OnClick := @PreviewOptionsChanged;
 
   FPreview := TFb2Viewer.Create(Self);
   FPreview.Parent := FPreviewHost;
@@ -552,11 +654,15 @@ begin
   FBtnLink.Hint := 'Ссылка (a href) на выделенный текст';
   FBtnLink.ShowHint := True;
   FBtnLink.OnClick := @LinkClick;
+  FBtnInlineImage := NewButton(FFormatPanel, 'Карт.▣', 332, 3, 74);
+  FBtnInlineImage.Hint := 'Изменить inline-картинку (□) под курсором';
+  FBtnInlineImage.ShowHint := True;
+  FBtnInlineImage.OnClick := @InlineImageClick;
 
   FHintLabel := TLabel.Create(Self);
   FHintLabel.Parent := FFormatPanel;
   FHintLabel.AutoSize := True;
-  FHintLabel.Left := 336;
+  FHintLabel.Left := 414;
   FHintLabel.Top := 9;
   FHintLabel.Caption := 'Двойной клик — правка блока; выделите текст и нажмите стиль';
   FHintLabel.Font.Color := clGray;
@@ -592,6 +698,7 @@ begin
   FBlocks.OnChanged := @BlocksChanged;
   FBlocks.OnStatus := @BlocksStatus;
   FBlocks.OnEditComplex := @ComplexEditRequest;
+  FBlocks.OnSelect := @BlocksSelected;
 
   { --- вкладка «Исходник XML» ------------------------------------ }
   FTabSource := TTabSheet.Create(FPages);
@@ -780,6 +887,8 @@ begin
   if FTreeUpdating or FUpdating then
     Exit;
   ShowTreeNode(FTree.Selected);
+  if (FChkPreviewSection <> nil) and FChkPreviewSection.Checked then
+    RefreshPreview;
   UpdateStatus;
 end;
 
@@ -842,6 +951,12 @@ begin
     FBtnValidate.Enabled := HasBook;
   if FBtnMeta <> nil then
     FBtnMeta.Enabled := HasBook and not FSourceMode;
+  if FBtnCover <> nil then
+    FBtnCover.Enabled := HasBook and not FSourceMode;
+  if FBtnFind <> nil then
+    FBtnFind.Enabled := HasBook and not FSourceMode;
+  if FBtnInlineImage <> nil then
+    FBtnInlineImage.Enabled := HasBook;
   if FBtnUndo <> nil then
     FBtnUndo.Enabled := HasBook and FDoc.CanUndo and not FSourceMode;
   if FBtnRedo <> nil then
@@ -882,6 +997,65 @@ end;
 
 { ===================== Предпросмотр ===================== }
 
+type
+  TFb2PreviewIdChange = class
+  public
+    Obj: TFb2Object;
+    OldId: UnicodeString;
+  end;
+
+function PreviewGetId(Obj: TFb2Object): UnicodeString;
+begin
+  Result := '';
+  if Obj is TSection then
+    Result := TSection(Obj).Id
+  else if Obj is TEpigraph then
+    Result := TEpigraph(Obj).Id
+  else if Obj is TParagraph then
+    Result := TParagraph(Obj).Id
+  else if Obj is TSubtitle then
+    Result := TSubtitle(Obj).Id
+  else if Obj is TCite then
+    Result := TCite(Obj).Id
+  else if Obj is TPoem then
+    Result := TPoem(Obj).Id
+  else if Obj is TTable then
+    Result := TTable(Obj).Id
+  else if Obj is fb2_structures.TImage then
+    Result := fb2_structures.TImage(Obj).Id;
+end;
+
+procedure PreviewSetId(Obj: TFb2Object; const V: UnicodeString);
+begin
+  if Obj is TSection then
+    TSection(Obj).Id := V
+  else if Obj is TEpigraph then
+    TEpigraph(Obj).Id := V
+  else if Obj is TParagraph then
+    TParagraph(Obj).Id := V
+  else if Obj is TSubtitle then
+    TSubtitle(Obj).Id := V
+  else if Obj is TCite then
+    TCite(Obj).Id := V
+  else if Obj is TPoem then
+    TPoem(Obj).Id := V
+  else if Obj is TTable then
+    TTable(Obj).Id := V
+  else if Obj is fb2_structures.TImage then
+    fb2_structures.TImage(Obj).Id := V;
+end;
+
+procedure TFb2BookEditor.ClearPreviewAnchors;
+var
+  I: Integer;
+begin
+  if FPreviewAnchors = nil then
+    Exit;
+  for I := 0 to FPreviewAnchors.Count - 1 do
+    TObject(FPreviewAnchors[I]).Free;
+  FPreviewAnchors.Clear;
+end;
+
 procedure TFb2BookEditor.SchedulePreview;
 begin
   if FPreviewTimer = nil then
@@ -899,35 +1073,305 @@ begin
     RefreshPreview;
 end;
 
+function TFb2BookEditor.BuildPreviewXml(AOnlySection: TSection;
+  out AXml: UnicodeString): Boolean;
+var
+  Changes: TList;
+  Used: TStringList;
+  Counter, I, J: Integer;
+  TempBook: TFictionBook;
+  TempBody: TBody;
+  Writer: TFb2Writer;
+  Ch: TFb2PreviewIdChange;
+
+  procedure AddAnchor(const AAnchor: UnicodeString; ASection: TSection;
+    ABlock: TFb2Object);
+  var
+    E: TPreviewAnchorItem;
+  begin
+    if AAnchor = '' then
+      Exit;
+    E := TPreviewAnchorItem.Create;
+    E.Anchor := AAnchor;
+    E.Section := ASection;
+    E.Block := ABlock;
+    FPreviewAnchors.Add(E);
+  end;
+
+  procedure AssignAnchor(Obj: TFb2Object; ASection: TSection;
+    AMapAsTitle: Boolean);
+  var
+    NewId: UnicodeString;
+  begin
+    if Obj = nil then
+      Exit;
+    NewId := PreviewGetId(Obj);
+    if NewId = '' then
+    begin
+      repeat
+        Inc(Counter);
+        NewId := 'blk-' + IntToStr(Counter);
+      until Used.IndexOf(NewId) < 0;
+      Used.Add(NewId);
+      Ch := TFb2PreviewIdChange.Create;
+      Ch.Obj := Obj;
+      Ch.OldId := '';
+      Changes.Add(Ch);
+      PreviewSetId(Obj, NewId);
+    end
+    else if Used.IndexOf(NewId) < 0 then
+      Used.Add(NewId);
+    if AMapAsTitle then
+      AddAnchor(NewId, ASection, nil)
+    else
+      AddAnchor(NewId, ASection, Obj);
+  end;
+
+  procedure VisitSection(Sec: TSection);
+  var
+    K: Integer;
+    Obj: TFb2Object;
+  begin
+    if Sec = nil then
+      Exit;
+    if Sec.Title <> nil then
+      AssignAnchor(Sec, Sec, True);
+    for K := 0 to Sec.Epigraphs.Count - 1 do
+      if Sec.Epigraphs[K] is TEpigraph then
+        AssignAnchor(Sec.Epigraphs[K], Sec, False);
+    for K := 0 to Sec.Content.Count - 1 do
+    begin
+      Obj := Sec.Content[K];
+      if (Obj is TParagraph) or (Obj is TSubtitle) or (Obj is TCite) or
+         (Obj is TPoem) or (Obj is TTable) or
+         (Obj is fb2_structures.TImage) then
+        AssignAnchor(Obj, Sec, False);
+    end;
+    for K := 0 to Sec.Sections.Count - 1 do
+      if Sec.Sections[K] is TSection then
+        VisitSection(TSection(Sec.Sections[K]));
+  end;
+
+begin
+  Result := False;
+  AXml := '';
+  ClearPreviewAnchors;
+  if (FDoc = nil) or (FDoc.Book = nil) then
+    Exit;
+  Changes := TList.Create;
+  Used := TStringList.Create;
+  try
+    Counter := 0;
+    if AOnlySection <> nil then
+      VisitSection(AOnlySection)
+    else
+      for I := 0 to FDoc.Book.Bodies.Count - 1 do
+        if FDoc.Book.Bodies[I] is TBody then
+          for J := 0 to TBody(FDoc.Book.Bodies[I]).Sections.Count - 1 do
+            if TBody(FDoc.Book.Bodies[I]).Sections[J] is TSection then
+              VisitSection(TSection(TBody(FDoc.Book.Bodies[I]).Sections[J]));
+    if AOnlySection = nil then
+      AXml := FDoc.ToXml
+    else
+    begin
+      TempBook := TFictionBook.Create;
+      try
+        if FDoc.Book.Description <> nil then
+          TempBook.Description :=
+            TDescription(CloneObject(FDoc.Book.Description));
+        FreeAndNil(TempBook.Stylesheets);
+        TempBook.Stylesheets := CloneList(FDoc.Book.Stylesheets);
+        FreeAndNil(TempBook.Binaries);
+        TempBook.Binaries := CloneList(FDoc.Book.Binaries);
+        TempBody := TBody.Create;
+        TempBook.Bodies.Add(TempBody);
+        TempBody.Sections.Add(TSection(CloneObject(AOnlySection)));
+        Writer := TFb2Writer.Create;
+        try
+          AXml := Writer.ToXML(TempBook);
+        finally
+          Writer.Free;
+        end;
+      finally
+        TempBook.Free;
+      end;
+    end;
+    Result := AXml <> '';
+  finally
+    for I := Changes.Count - 1 downto 0 do
+    begin
+      Ch := TFb2PreviewIdChange(Changes[I]);
+      PreviewSetId(Ch.Obj, Ch.OldId);
+      Ch.Free;
+    end;
+    Changes.Free;
+    Used.Free;
+  end;
+end;
+
 procedure TFb2BookEditor.RefreshPreview;
 var
   Xml: UnicodeString;
   Raw: RawByteString;
   St: TMemoryStream;
+  OnlySec: TSection;
 begin
   if FPreviewTimer <> nil then
     FPreviewTimer.Enabled := False;
   FPreviewDirty := False;
   if (FPreview = nil) or (FDoc = nil) or (FDoc.Book = nil) then
     Exit;
-  Xml := FDoc.ToXml;
+  OnlySec := nil;
+  if (FChkPreviewSection <> nil) and FChkPreviewSection.Checked then
+    OnlySec := CurrentSection;
+  if not BuildPreviewXml(OnlySec, Xml) then
+    Exit;
   if Xml = '' then
     Exit;
-  St := TMemoryStream.Create;
+  FPreviewSyncing := True;
   try
-    Raw := UTF8Encode(Xml);
-    if Raw <> '' then
-      St.WriteBuffer(Raw[1], Length(Raw));
-    St.Position := 0;
+    St := TMemoryStream.Create;
     try
-      FPreview.LoadFromStream(St);
-    except
-      on E: Exception do
-        SetInfo('Предпросмотр: ' + E.Message);
+      Raw := UTF8Encode(Xml);
+      if Raw <> '' then
+        St.WriteBuffer(Raw[1], Length(Raw));
+      St.Position := 0;
+      try
+        FPreview.LoadFromStream(St);
+      except
+        on E: Exception do
+          SetInfo('Предпросмотр: ' + E.Message);
+      end;
+    finally
+      St.Free;
     end;
   finally
-    St.Free;
+    FPreviewSyncing := False;
   end;
+  if (FChkPreviewSync <> nil) and FChkPreviewSync.Checked then
+    JumpPreviewToSelectedBlock;
+end;
+
+function TFb2BookEditor.FindAnchorForItem(AItem: TFb2BlockItem): UnicodeString;
+var
+  I: Integer;
+  E: TPreviewAnchorItem;
+begin
+  Result := '';
+  if (AItem = nil) or (FPreviewAnchors = nil) then
+    Exit;
+  for I := 0 to FPreviewAnchors.Count - 1 do
+  begin
+    E := TPreviewAnchorItem(FPreviewAnchors[I]);
+    if AItem.Kind = fbkTitle then
+    begin
+      if (E.Block = nil) and (E.Section = AItem.Section) and
+         (AItem.Section <> nil) and (AItem.Section.Title <> nil) then
+        Exit(E.Anchor);
+    end
+    else if (AItem.Block <> nil) and (E.Block = AItem.Block) then
+      Exit(E.Anchor);
+  end;
+end;
+
+procedure TFb2BookEditor.JumpPreviewToSelectedBlock;
+var
+  AItem: TFb2BlockItem;
+  Anchor: UnicodeString;
+begin
+  if FPreviewSyncing or (FPreview = nil) or (FChkPreviewSync = nil) or
+     not FChkPreviewSync.Checked then
+    Exit;
+  AItem := FBlocks.SelectedItem;
+  if AItem = nil then
+    Exit;
+  Anchor := FindAnchorForItem(AItem);
+  if Anchor = '' then
+    Exit;
+  FPreviewSyncing := True;
+  try
+    FPreview.GoToAnchor(Anchor);
+  finally
+    FPreviewSyncing := False;
+  end;
+end;
+
+procedure TFb2BookEditor.BlocksSelected(Sender: TObject);
+begin
+  JumpPreviewToSelectedBlock;
+end;
+
+procedure TFb2BookEditor.PreviewOptionsChanged(Sender: TObject);
+begin
+  RefreshPreview;
+end;
+
+procedure TFb2BookEditor.SetPreviewSectionOnly(AValue: Boolean);
+begin
+  if FChkPreviewSection = nil then
+    Exit;
+  FChkPreviewSection.Checked := AValue;
+  RefreshPreview;
+end;
+
+procedure TFb2BookEditor.PreviewScrolled(Sender: TObject);
+begin
+  if FPreviewSyncing or (FChkPreviewSync = nil) or
+     not FChkPreviewSync.Checked then
+    Exit;
+  if FPreviewSyncTimer <> nil then
+  begin
+    FPreviewSyncTimer.Enabled := False;
+    FPreviewSyncTimer.Enabled := True;
+  end;
+end;
+
+procedure TFb2BookEditor.PreviewSyncTimerTick(Sender: TObject);
+begin
+  if FPreviewSyncTimer <> nil then
+    FPreviewSyncTimer.Enabled := False;
+  if not FPreviewSyncing then
+    SyncBlockFromPreview;
+end;
+
+procedure TFb2BookEditor.SyncBlockFromPreview;
+var
+  Pos, I, Y, BestY, Idx: Integer;
+  E, BestE: TPreviewAnchorItem;
+begin
+  if (FPreview = nil) or (FPreviewAnchors = nil) or
+     (FPreviewAnchors.Count = 0) then
+    Exit;
+  Pos := FPreview.ScrollPosition + 4;
+  BestE := nil;
+  BestY := -1;
+  for I := 0 to FPreviewAnchors.Count - 1 do
+  begin
+    E := TPreviewAnchorItem(FPreviewAnchors[I]);
+    Y := FPreview.AnchorPosition(E.Anchor);
+    if (Y >= 0) and (Y <= Pos) and (Y >= BestY) then
+    begin
+      BestY := Y;
+      BestE := E;
+    end;
+  end;
+  if BestE = nil then
+    Exit;
+  if (BestE.Section <> nil) and (FBlocks.Section <> BestE.Section) then
+  begin
+    if not SelectSection(BestE.Section) then
+      Exit;
+  end;
+  if BestE.Block <> nil then
+  begin
+    Idx := FBlocks.IndexOfBlock(BestE.Block);
+    if Idx >= 0 then
+      FBlocks.SelectBlockIndex(Idx);
+  end
+  else if (BestE.Section <> nil) and (BestE.Section.Title <> nil) and
+     (FBlocks.BlockCount > 0) and
+     (FBlocks.BlockItem(0).Kind = fbkTitle) then
+    FBlocks.SelectBlockIndex(0);
 end;
 
 { ===================== Исходник XML ===================== }
@@ -2270,6 +2714,545 @@ begin
   OutdentSelectedSection;
 end;
 
-end.
+{ ===================== M4: новая книга, поиск, обложка, drag&drop ===================== }
+
+function TFb2BookEditor.NewBook: Boolean;
+begin
+  Result := False;
+  if (FDoc = nil) or not ConfirmDiscard then
+    Exit;
+  if FPreviewTimer <> nil then
+    FPreviewTimer.Enabled := False;
+  FUpdating := True;
+  try
+    FBlocks.ShowSection(nil);
+    FDoc.NewBook('Новая книга', '');
+    FStructureDirty := False;
+    FSourceMode := False;
+    FSourceDirty := False;
+    FPendingPath := '';
+    FPages.ActivePage := FTabBlocks;
+    RebuildTree;
+    FInfoText := 'Создана новая книга (не сохранена)';
+    Result := True;
+  finally
+    FUpdating := False;
+  end;
+  UpdateActions;
+  UpdateStatus;
+  RefreshPreview;
+  SetInfo(FInfoText);
+  if Assigned(FOnModifiedChange) then
+    FOnModifiedChange(Self);
+end;
+
+procedure TFb2BookEditor.NewClick(Sender: TObject);
+begin
+  NewBook;
+end;
+
+procedure TFb2BookEditor.CoverClick(Sender: TObject);
+var
+  Ok: Boolean;
+  Path: string;
+begin
+  if (FDoc = nil) or (FDoc.Book = nil) or FSourceMode then
+    Exit;
+  Path := SelectedPath;
+  FDoc.BeginBatch;
+  Ok := False;
+  try
+    try
+      Ok := EditCoverBlock(FDoc);
+    except
+      on E: Exception do
+      begin
+        FBlocks.ShowSection(nil);
+        FPendingPath := Path;
+        FStructureDirty := True;
+        FDoc.RollbackBatch;
+        if FStructureDirty then
+        begin
+          FStructureDirty := False;
+          RebuildTree;
+        end;
+        SetInfo('Ошибка редактора обложки: ' + E.Message);
+        UpdateActions;
+        UpdateStatus;
+        Exit;
+      end;
+    end;
+    if Ok then
+    begin
+      FDoc.CommitBatch;
+      SchedulePreview;
+      SetInfo('Обложка изменена');
+      UpdateActions;
+      UpdateStatus;
+    end
+    else
+    begin
+      { Откат заменяет книгу снимком — сначала убрать виды блоков. }
+      FBlocks.ShowSection(nil);
+      FPendingPath := Path;
+      FStructureDirty := True;
+      FDoc.RollbackBatch;
+      if FStructureDirty then
+      begin
+        FStructureDirty := False;
+        RebuildTree;
+      end;
+      UpdateActions;
+      UpdateStatus;
+    end;
+  finally
+    UpdateActions;
+  end;
+end;
+
+procedure TFb2BookEditor.InlineImageClick(Sender: TObject);
+var
+  Href, Alt: string;
+  HrefU, AltU: UnicodeString;
+begin
+  if (FBlocks = nil) or (FDoc = nil) then
+    Exit;
+  if not FBlocks.Editing then
+  begin
+    SetInfo('Сначала откройте блок на правку и поставьте курсор на □');
+    Exit;
+  end;
+  if not FBlocks.InlineImageAtCaret(HrefU, AltU) then
+  begin
+    SetInfo('Поставьте курсор на символ □ (inline-картинка) в тексте');
+    Exit;
+  end;
+  Href := UTF8Encode(HrefU);
+  Alt := UTF8Encode(AltU);
+  if not InputQuery('Inline-картинка', 'Href (обычно #id бинарника):',
+    Href) then
+    Exit;
+  if not InputQuery('Inline-картинка', 'Alt:', Alt) then
+    Exit;
+  FBlocks.SetInlineImageAtCaret(UTF8ToString(Href), UTF8ToString(Alt));
+end;
+
+procedure TFb2BookEditor.GoToSearchMatch(const AMatch: TFb2SearchMatch);
+var
+  Idx: Integer;
+begin
+  if (FDoc = nil) or (AMatch.Section = nil) then
+    Exit;
+  if FBlocks.Section <> AMatch.Section then
+    SelectSection(AMatch.Section);
+  if AMatch.InTitle then
+  begin
+    if (FBlocks.BlockCount > 0) and
+       (FBlocks.BlockItem(0).Kind = fbkTitle) then
+      FBlocks.SelectBlockIndex(0);
+  end
+  else if AMatch.Block <> nil then
+  begin
+    Idx := FBlocks.IndexOfBlock(AMatch.Block);
+    if Idx >= 0 then
+      FBlocks.SelectBlockIndex(Idx);
+  end;
+  UpdateStatus;
+end;
+
+procedure TFb2BookEditor.RefreshAfterTextEdit(ASection: TSection;
+  ABlock: TFb2Object; AInTitle: Boolean);
+var
+  Idx: Integer;
+begin
+  if FDoc = nil then
+    Exit;
+  RebuildTree;
+  if ASection <> nil then
+  begin
+    SelectSection(ASection);
+    if AInTitle then
+    begin
+      if (FBlocks.BlockCount > 0) and
+         (FBlocks.BlockItem(0).Kind = fbkTitle) then
+        FBlocks.SelectBlockIndex(0);
+    end
+    else if ABlock <> nil then
+    begin
+      Idx := FBlocks.IndexOfBlock(ABlock);
+      if Idx >= 0 then
+        FBlocks.SelectBlockIndex(Idx);
+    end;
+  end;
+  SchedulePreview;
+  UpdateActions;
+  UpdateStatus;
+end;
+
+procedure TFb2BookEditor.RefreshAfterSearchReplace(ASection: TSection;
+  ABlock: TFb2Object; AInTitle: Boolean);
+begin
+  RefreshAfterTextEdit(ASection, ABlock, AInTitle);
+end;
+
+procedure TFb2BookEditor.TreeDragOver(Sender, Source: TObject; X, Y: Integer;
+  State: TDragState; var Accept: Boolean);
+var
+  Target, SrcNode, Anc: TTreeNode;
+  SrcItem, DstItem: TEditorTreeItem;
+begin
+  Accept := False;
+  if Source = FTree then
+    SrcNode := FTree.Selected
+  else if Source is TTreeNode then
+    SrcNode := TTreeNode(Source)
+  else
+    Exit;
+  if SrcNode = nil then
+    Exit;
+  Target := FTree.GetNodeAt(X, Y);
+  if (Target = nil) or (Target = SrcNode) then
+    Exit;
+  Anc := Target;
+  while Anc <> nil do
+  begin
+    if Anc = SrcNode then
+      Exit;
+    Anc := Anc.Parent;
+  end;
+  SrcItem := NodeTreeItem(SrcNode);
+  DstItem := NodeTreeItem(Target);
+  if (SrcItem = nil) or (DstItem = nil) or (SrcItem.Section = nil) then
+    Exit;
+  if (SrcItem.Body = nil) or (DstItem.Body <> SrcItem.Body) then
+    Exit;
+  if DstItem.Section = SrcItem.Section then
+    Exit;
+  Accept := True;
+end;
+
+procedure TFb2BookEditor.TreeDragDrop(Sender, Source: TObject; X, Y: Integer);
+var
+  Target, SrcNode: TTreeNode;
+begin
+  if Source = FTree then
+    SrcNode := FTree.Selected
+  else if Source is TTreeNode then
+    SrcNode := TTreeNode(Source)
+  else
+    Exit;
+  if SrcNode = nil then
+    Exit;
+  Target := FTree.GetNodeAt(X, Y);
+  if Target = nil then
+    Exit;
+  MoveSectionByDrag(SrcNode, Target);
+end;
+
+function TFb2BookEditor.MoveSectionByDrag(ASrcNode,
+  ADstNode: TTreeNode): Boolean;
+var
+  SrcItem, DstItem: TEditorTreeItem;
+  SrcSec: TSection;
+  NewParent: TSection;
+begin
+  Result := False;
+  if (FDoc = nil) or (FDoc.Book = nil) or (ASrcNode = nil) or
+     (ADstNode = nil) then
+    Exit;
+  SrcItem := NodeTreeItem(ASrcNode);
+  DstItem := NodeTreeItem(ADstNode);
+  if (SrcItem = nil) or (DstItem = nil) or (SrcItem.Section = nil) then
+    Exit;
+  if (SrcItem.Body = nil) or (DstItem.Body <> SrcItem.Body) then
+    Exit;
+  SrcSec := SrcItem.Section;
+  NewParent := DstItem.Section;
+  if NewParent = SrcSec then
+    Exit;
+  FStructureDirty := True;
+  if FDoc.MoveSectionTo(DstItem.Body, SrcSec, NewParent) then
+  begin
+    if FStructureDirty then
+    begin
+      { Событие не пришло? Перестраиваем дерево сами. }
+      FStructureDirty := False;
+      RebuildTree;
+    end;
+    SelectSection(SrcSec);
+    SetInfo('Секция перемещена');
+    Result := True;
+  end
+  else
+    FStructureDirty := False;
+end;
+
+function TFb2BookEditor.DragMoveSection(ASrcSection,
+  ADstSection: TSection): Boolean;
+var
+  I: Integer;
+  SrcNode, DstNode: TTreeNode;
+  Item: TEditorTreeItem;
+begin
+  Result := False;
+  if (FTree = nil) or (ASrcSection = nil) or (ADstSection = nil) then
+    Exit;
+  SrcNode := nil;
+  DstNode := nil;
+  for I := 0 to FTree.Items.Count - 1 do
+  begin
+    Item := NodeTreeItem(FTree.Items[I]);
+    if Item = nil then
+      Continue;
+    if Item.Section = ASrcSection then
+      SrcNode := FTree.Items[I];
+    if Item.Section = ADstSection then
+      DstNode := FTree.Items[I];
+  end;
+  if (SrcNode <> nil) and (DstNode <> nil) then
+    Result := MoveSectionByDrag(SrcNode, DstNode);
+end;
+
+type
+  TfrmFb2FindReplace = class(TForm)
+  private
+    FEditor: TFb2BookEditor;
+    FEdQuery, FEdReplace: TEdit;
+    FChkCase: TCheckBox;
+    FList: TListBox;
+    FLblCount: TLabel;
+    FMatches: TFb2SearchMatches;
+    procedure BuildUi;
+    procedure FillList(APreserveIndex: Integer);
+    procedure RunFind(APreserveIndex: Integer; AJump: Boolean);
+    procedure FindAllClick(Sender: TObject);
+    procedure GoClick(Sender: TObject);
+    procedure ListDblClick(Sender: TObject);
+    procedure ReplaceClick(Sender: TObject);
+    procedure ReplaceAllClick(Sender: TObject);
+    function CurrentMatch(out AMatch: TFb2SearchMatch): Boolean;
+  public
+    constructor CreateDialog(AOwner: TComponent; AEditor: TFb2BookEditor);
+  end;
+
+function FindDlgLabel(AOwner: TComponent; AParent: TWinControl;
+  const ACaption: string; ALeft, ATop: Integer): TLabel;
+begin
+  Result := TLabel.Create(AOwner);
+  Result.Parent := AParent;
+  Result.Left := ALeft;
+  Result.Top := ATop;
+  Result.Caption := ACaption;
+  Result.AutoSize := True;
+end;
+
+function FindDlgButton(AOwner: TComponent; AParent: TWinControl;
+  const ACaption: string; ALeft, ATop, AWidth: Integer;
+  AHandler: TNotifyEvent): TButton;
+begin
+  Result := TButton.Create(AOwner);
+  Result.Parent := AParent;
+  Result.SetBounds(ALeft, ATop, AWidth, 26);
+  Result.Caption := ACaption;
+  Result.OnClick := AHandler;
+end;
+
+constructor TfrmFb2FindReplace.CreateDialog(AOwner: TComponent;
+  AEditor: TFb2BookEditor);
+begin
+  inherited CreateNew(AOwner);
+  FEditor := AEditor;
+  BorderStyle := bsSizeable;
+  Caption := 'Поиск и замена по книге';
+  Width := 720;
+  Height := 480;
+  Position := poScreenCenter;
+  BuildUi;
+end;
+
+procedure TfrmFb2FindReplace.BuildUi;
+var
+  W, H: Integer;
+  Btn: TButton;
+begin
+  W := ClientWidth;
+  H := ClientHeight;
+  FindDlgLabel(Self, Self, 'Найти:', 8, 8);
+  FEdQuery := TEdit.Create(Self);
+  FEdQuery.Parent := Self;
+  FEdQuery.SetBounds(8, 26, W - 16, 24);
+  FEdQuery.Anchors := [akLeft, akTop, akRight];
+
+  FindDlgLabel(Self, Self, 'Заменить на:', 8, 58);
+  FEdReplace := TEdit.Create(Self);
+  FEdReplace.Parent := Self;
+  FEdReplace.SetBounds(8, 76, W - 16, 24);
+  FEdReplace.Anchors := [akLeft, akTop, akRight];
+
+  FChkCase := TCheckBox.Create(Self);
+  FChkCase.Parent := Self;
+  FChkCase.SetBounds(8, 106, 200, 20);
+  FChkCase.Caption := 'С учётом регистра';
+
+  FindDlgButton(Self, Self, 'Найти все', 8, 134, 92, @FindAllClick);
+  FindDlgButton(Self, Self, 'Перейти', 104, 134, 80, @GoClick);
+  FindDlgButton(Self, Self, 'Заменить', 188, 134, 88, @ReplaceClick);
+  FindDlgButton(Self, Self, 'Заменить все', 280, 134, 110,
+    @ReplaceAllClick);
+  FLblCount := FindDlgLabel(Self, Self, '', 404, 139);
+  FLblCount.Anchors := [akLeft, akTop, akRight];
+
+  FList := TListBox.Create(Self);
+  FList.Parent := Self;
+  FList.SetBounds(8, 168, W - 16, H - 216);
+  FList.Anchors := [akLeft, akTop, akRight, akBottom];
+  FList.OnDblClick := @ListDblClick;
+
+  Btn := FindDlgButton(Self, Self, 'Закрыть', W - 100, H - 38, 92, nil);
+  Btn.Anchors := [akRight, akBottom];
+  Btn.ModalResult := mrCancel;
+end;
+
+procedure TfrmFb2FindReplace.FillList(APreserveIndex: Integer);
+var
+  I: Integer;
+  S: UnicodeString;
+begin
+  FList.Items.BeginUpdate;
+  try
+    FList.Items.Clear;
+    for I := 0 to Length(FMatches) - 1 do
+    begin
+      S := SectionCaption(FMatches[I].Section) + ': ' + FMatches[I].Context;
+      FList.Items.Add(UTF8Encode(S));
+    end;
+  finally
+    FList.Items.EndUpdate;
+  end;
+  if (APreserveIndex >= 0) and (APreserveIndex < FList.Items.Count) then
+    FList.ItemIndex := APreserveIndex
+  else if FList.Items.Count > 0 then
+    FList.ItemIndex := 0
+  else
+    FList.ItemIndex := -1;
+  if Length(FMatches) = 0 then
+    FLblCount.Caption := 'Не найдено'
+  else
+    FLblCount.Caption := 'Найдено: ' + IntToStr(Length(FMatches));
+end;
+
+procedure TfrmFb2FindReplace.RunFind(APreserveIndex: Integer; AJump: Boolean);
+var
+  Q: UnicodeString;
+begin
+  Q := UTF8ToString(FEdQuery.Text);
+  if Q = '' then
+  begin
+    FLblCount.Caption := 'Введите строку поиска';
+    Exit;
+  end;
+  FMatches := FEditor.Document.FindAll(Q, FChkCase.Checked);
+  FillList(APreserveIndex);
+  if AJump and (FList.ItemIndex >= 0) then
+    GoClick(nil);
+end;
+
+procedure TfrmFb2FindReplace.FindAllClick(Sender: TObject);
+begin
+  RunFind(0, True);
+end;
+
+function TfrmFb2FindReplace.CurrentMatch(out AMatch: TFb2SearchMatch): Boolean;
+var
+  Idx: Integer;
+begin
+  Result := False;
+  Idx := FList.ItemIndex;
+  if (Idx >= 0) and (Idx < Length(FMatches)) then
+  begin
+    AMatch := FMatches[Idx];
+    Result := True;
+  end;
+end;
+
+procedure TfrmFb2FindReplace.GoClick(Sender: TObject);
+var
+  M: TFb2SearchMatch;
+begin
+  if not CurrentMatch(M) then
+    Exit;
+  FEditor.GoToSearchMatch(M);
+end;
+
+procedure TfrmFb2FindReplace.ListDblClick(Sender: TObject);
+begin
+  GoClick(Sender);
+end;
+
+procedure TfrmFb2FindReplace.ReplaceClick(Sender: TObject);
+var
+  M: TFb2SearchMatch;
+  NewText: UnicodeString;
+  OldIdx: Integer;
+begin
+  if not CurrentMatch(M) then
+    Exit;
+  OldIdx := FList.ItemIndex;
+  NewText := UTF8ToString(FEdReplace.Text);
+  if not FEditor.Document.ReplaceRange(M.Nodes, M.Pos, M.Len, NewText) then
+    Exit;
+  FEditor.RefreshAfterSearchReplace(M.Section, M.Block, M.InTitle);
+  RunFind(OldIdx, True);
+end;
+
+procedure TfrmFb2FindReplace.ReplaceAllClick(Sender: TObject);
+var
+  Q, R: UnicodeString;
+  N: Integer;
+  Sec: TSection;
+begin
+  Q := UTF8ToString(FEdQuery.Text);
+  if Q = '' then
+  begin
+    FLblCount.Caption := 'Введите строку поиска';
+    Exit;
+  end;
+  R := UTF8ToString(FEdReplace.Text);
+  Sec := FEditor.CurrentSection;
+  N := FEditor.Document.ReplaceAll(Q, R, FChkCase.Checked);
+  if N > 0 then
+  begin
+    FEditor.RefreshAfterSearchReplace(Sec, nil, False);
+    RunFind(0, False);
+    FLblCount.Caption := 'Заменено: ' + IntToStr(N) + '; найдено: ' +
+      IntToStr(Length(FMatches));
+  end
+  else
+    FLblCount.Caption := 'Вхождений не найдено';
+end;
+
+procedure TFb2BookEditor.FindClick(Sender: TObject);
+var
+  F: TfrmFb2FindReplace;
+begin
+  if (FDoc = nil) or (FDoc.Book = nil) or FSourceMode then
+    Exit;
+  F := TfrmFb2FindReplace.CreateDialog(Self, Self);
+  try
+    F.ShowModal;
+  finally
+    F.Free;
+  end;
+end;
+
+procedure TFb2BookEditor.ShowFindDialog;
+begin
+  FindClick(nil);
+end;
+
+procedure TFb2BookEditor.ShowCoverEditor;
+begin
+  CoverClick(nil);
+end;
 
 end.
