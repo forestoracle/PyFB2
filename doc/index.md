@@ -74,3 +74,6 @@
   (просмотр FB2 на `THtmlViewer` из BerndGabriel/HtmlViewer),
   `pas/fb2outline.pas` (дерево заголовков на `TTreeView` с навигацией) и
   `pas/fb2headingeditor.pas` (редактор вложенности заголовков с сохранением FB2).
+- [fb2_editor.md](fb2_editor.md) — обсуждение, решения и план WYSIWYG-гибридного
+  редактора FB2 на FreePascal/LCL (структура + блоки + предпросмотр + исходник;
+  зафиксированные договорённости и этапы M0–M4; M0–M2 выполнены).

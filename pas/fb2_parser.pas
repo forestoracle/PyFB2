@@ -57,6 +57,9 @@ type
     function ParseDocumentInfo(Elem: TDOMElement): TDocumentInfo;
     function ParsePublishInfo(Elem: TDOMElement): TPublishInfo;
     function ParseCustomInfo(Elem: TDOMElement): TCustomInfo;
+    function ParsePartShareInstruction(Elem: TDOMElement): TPartShareInstruction;
+    function ParseOutputDocument(Elem: TDOMElement): TOutputDocument;
+    function ParseOutput(Elem: TDOMElement): TShareInstruction;
     function ParseStylesheetElem(Elem: TDOMElement): TStylesheet;
     function ParseBinaryElem(Elem: TDOMElement): TBinary;
 
@@ -390,6 +393,54 @@ begin
     Result := GetAttrByLocal(Elem, 'lang');
 end;
 
+{ Значение xlink:type (префикс может быть любым: xlink:, l: и т. п.).
+  У <a> есть ещё обычный атрибут type — его не путаем: берём только
+  квалифицированный (с префиксом) атрибут с локальным именем type. }
+function GetXlinkType(Elem: TDOMElement): UnicodeString;
+var
+  Attrs: TDOMNamedNodeMap;
+  I: Integer;
+  Count: LongWord;
+  Attr: TDOMNode;
+  N: UnicodeString;
+begin
+  Result := '';
+  if Elem = nil then
+    Exit;
+  Result := GetAttrQ(Elem, 'xlink:type');
+  if Result <> '' then
+    Exit;
+  Attrs := Elem.Attributes;
+  if Attrs = nil then
+    Exit;
+  Count := Attrs.Length;
+  for I := 0 to Integer(Count) - 1 do
+  begin
+    Attr := Attrs.Item[LongWord(I)];
+    if Attr = nil then
+      Continue;
+    N := Attr.NodeName;
+    if (Pos(':', N) > 0) and (LocalName(N) = 'type') then
+    begin
+      Result := Attr.NodeValue;
+      Exit;
+    end;
+  end;
+end;
+
+{ Текстовый узел только из пробелов (без переводов строк и табуляции):
+  такие пробелы между inline-элементами значимы (<em>a</em> <em>b</em>),
+  а пробелы с переводом строки — это форматирование XML. }
+function IsSignificantSpaceText(const S: UnicodeString): Boolean;
+var
+  I: Integer;
+begin
+  Result := S <> '';
+  for I := 1 to Length(S) do
+    if S[I] <> ' ' then
+      Exit(False);
+end;
+
 function ElementText(Elem: TDOMNode): UnicodeString;
 var
   N: TDOMNode;
@@ -486,6 +537,27 @@ end;
 
 { ===================== Конструктор / деструктор ===================== }
 
+{ Чтение XML с сохранением пробельных узлов: ReadXMLFile (fcl-xml) по
+  умолчанию отбрасывает их (TXMLReaderSettings.PreserveWhitespace = False), и
+  тогда теряются значимые пробелы между inline-элементами
+  (<em>a</em> <em>b</em>). Разметочные пробелы с переводом строки отсеивает
+  уже ParseMarkup (IsSignificantSpaceText). }
+procedure ReadXmlPreservingWhitespace(out ADoc: TXMLDocument; AStream: TStream);
+var
+  Parser: TDOMParser;
+  Src: TXMLInputSource;
+begin
+  Parser := TDOMParser.Create;
+  Src := TXMLInputSource.Create(AStream);
+  try
+    Parser.Options.PreserveWhitespace := True;
+    Parser.Parse(Src, ADoc);
+  finally
+    Src.Free;
+    Parser.Free;
+  end;
+end;
+
 constructor TFb2Parser.Create;
 begin
   inherited Create;
@@ -507,7 +579,7 @@ begin
   FRoot := nil;
   FS := TFileStream.Create(AFileName, fmOpenRead or fmShareDenyWrite);
   try
-    ReadXMLFile(FDoc, FS);
+    ReadXmlPreservingWhitespace(FDoc, FS);
   finally
     FS.Free;
   end;
@@ -518,7 +590,7 @@ procedure TFb2Parser.LoadStream(AStream: TStream);
 begin
   FreeAndNil(FDoc);
   FRoot := nil;
-  ReadXMLFile(FDoc, AStream);
+  ReadXmlPreservingWhitespace(FDoc, AStream);
   FRoot := FDoc.DocumentElement;
 end;
 
@@ -603,7 +675,9 @@ begin
       else if Name = 'publish-info' then
         Result.PublishInfo := ParsePublishInfo(TDOMElement(N))
       else if Name = 'custom-info' then
-        Result.CustomInfos.Add(ParseCustomInfo(TDOMElement(N)));
+        Result.CustomInfos.Add(ParseCustomInfo(TDOMElement(N)))
+      else if Name = 'output' then
+        Result.Outputs.Add(ParseOutput(TDOMElement(N)));
     end;
     N := N.NextSibling;
   end;
@@ -1012,7 +1086,7 @@ begin
     if N.NodeType = TEXT_NODE then
     begin
       Txt := N.NodeValue;
-      if UTrim(Txt) <> '' then
+      if (UTrim(Txt) <> '') or IsSignificantSpaceText(Txt) then
         Result.Add(TStyleNode.Create(TEXT_NODE_NAME, Txt));
     end
     else if N.NodeType = ELEMENT_NODE then
@@ -1039,12 +1113,16 @@ begin
   begin
     Result.Href := GetHref(Elem);
     Result.LinkType := GetAttrQ(Elem, 'type');
+    Result.XlinkType := GetXlinkType(Elem);
   end
   else if Name = 'image' then
   begin
     Result.ImageHref := GetHref(Elem);
     Result.ImageAlt := GetAttrQ(Elem, 'alt');
+    Result.XlinkType := GetXlinkType(Elem);
   end;
+  if Name <> 'image' then
+    Result.Lang := GetXmlLang(Elem);
 end;
 
 function TFb2Parser.MarkupText(Nodes: TFb2ObjectList): UnicodeString;
@@ -1296,6 +1374,7 @@ begin
             Cell.VAlign := ToVAlignEnum(GetAttrQ(CellElem, 'valign'));
             Cell.Style := GetAttrQ(CellElem, 'style');
             Cell.Id := GetAttrQ(CellElem, 'id');
+            Cell.Lang := GetXmlLang(CellElem);
             Cell.IsHeader := (Name = 'th');
             Row.Cells.Add(Cell);
           end;
@@ -1316,7 +1395,7 @@ begin
   Result.Alt := GetAttrQ(Elem, 'alt');
   Result.Title := GetAttrQ(Elem, 'title');
   Result.Id := GetAttrQ(Elem, 'id');
-  Result.XlinkType := GetAttrQ(Elem, 'xlink:type');
+  Result.XlinkType := GetXlinkType(Elem);
 end;
 
 { ===================== Простые элементы ===================== }
@@ -1402,7 +1481,7 @@ begin
   Result := TInlineImage.Create;
   Result.Href := GetHref(Elem);
   Result.Alt := GetAttrQ(Elem, 'alt');
-  Result.XlinkType := GetAttrQ(Elem, 'xlink:type');
+  Result.XlinkType := GetXlinkType(Elem);
 end;
 
 function TFb2Parser.ParseCoverpage(Elem: TDOMElement): TCoverPage;
@@ -1539,6 +1618,79 @@ begin
   Result := TCustomInfo.Create;
   Result.Value := ElementText(Elem);
   Result.InfoType := GetAttrQ(Elem, 'info-type');
+  Result.Lang := GetXmlLang(Elem);
+end;
+
+function TFb2Parser.ParsePartShareInstruction(
+  Elem: TDOMElement): TPartShareInstruction;
+begin
+  Result := TPartShareInstruction.Create;
+  Result.Href := GetHref(Elem);
+  Result.IncludeInstr := ToDocGenEnum(GetAttrQ(Elem, 'include'));
+  Result.XlinkType := GetXlinkType(Elem);
+end;
+
+function TFb2Parser.ParseOutputDocument(Elem: TDOMElement): TOutputDocument;
+var
+  List: TList;
+  I: Integer;
+  F: Double;
+  Ok: Boolean;
+  Attr: UnicodeString;
+begin
+  Result := TOutputDocument.Create;
+  Result.Name := GetAttrQ(Elem, 'name');
+  Attr := GetAttrQ(Elem, 'create');
+  if Attr <> '' then
+  begin
+    Result.CreateInstr := ToDocGenEnum(Attr);
+    Result.HasCreate := True;
+  end;
+  F := ToFloatDef(GetAttrQ(Elem, 'price'), 0.0, Ok);
+  if Ok then
+  begin
+    Result.Price := F;
+    Result.HasPrice := True;
+  end;
+  List := FindChildElements(Elem, 'part');
+  try
+    for I := 0 to List.Count - 1 do
+      Result.Parts.Add(ParsePartShareInstruction(TDOMElement(List[I])));
+  finally
+    List.Free;
+  end;
+end;
+
+function TFb2Parser.ParseOutput(Elem: TDOMElement): TShareInstruction;
+var
+  N: TDOMNode;
+  Name: UnicodeString;
+  F: Double;
+  Ok: Boolean;
+begin
+  Result := TShareInstruction.Create;
+  Result.Mode := ToShareModeEnum(GetAttrQ(Elem, 'mode'));
+  Result.IncludeAll := ToDocGenEnum(GetAttrQ(Elem, 'include-all'));
+  F := ToFloatDef(GetAttrQ(Elem, 'price'), 0.0, Ok);
+  if Ok then
+  begin
+    Result.Price := F;
+    Result.HasPrice := True;
+  end;
+  Result.Currency := GetAttrQ(Elem, 'currency');
+  N := Elem.FirstChild;
+  while N <> nil do
+  begin
+    if N.NodeType = ELEMENT_NODE then
+    begin
+      Name := LocalName(N.NodeName);
+      if Name = 'part' then
+        Result.Parts.Add(ParsePartShareInstruction(TDOMElement(N)))
+      else if Name = 'output-document-class' then
+        Result.OutputDocuments.Add(ParseOutputDocument(TDOMElement(N)));
+    end;
+    N := N.NextSibling;
+  end;
 end;
 
 function TFb2Parser.ParseStylesheetElem(Elem: TDOMElement): TStylesheet;

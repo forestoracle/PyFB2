@@ -26,8 +26,12 @@
         контент оборачивается в анонимную вложенную <section> (требование
         XSD: choice(section+ | контент)).
 
-  ВАЖНО: набор сериализуемых полей совпадает с Python-версией
-  (fb2_writer.py). }
+  ВАЖНО: Pascal-версия сериализует ВСЁ смоделированное подмножество FB2
+  (lossless round-trip): description (title-info/src-title-info/document-info,
+  publish-info, custom-info, output), keywords, translators, src-lang,
+  history, publishers, src-url, src-ocr, home-page/email автора, языки и id
+  блоков, таблицы (tr/td атрибуты), стихи, сноски и т. д. Python-версия
+  (fb2_writer.py) пока пишет только базовые поля — см. CHANGELOG. }
 
 {$mode objfpc}{$H+}
 {$codepage utf8}
@@ -57,7 +61,9 @@ type
     procedure AddAttr(AElement: TDOMElement; const AName,
       AValue: UnicodeString);
     procedure AddXlink(AElement: TDOMElement; const AValue: UnicodeString);
+    procedure AddXlinkType(AElement: TDOMElement; const AValue: UnicodeString);
     procedure AddXmlLang(AElement: TDOMElement; const AValue: UnicodeString);
+    procedure FillParagraphAttrs(Elem: TDOMElement; P: TParagraph);
     function DocumentToBytes(Doc: TXMLDocument): TBytes;
     function DocumentToString(Doc: TXMLDocument): UnicodeString;
 
@@ -66,12 +72,23 @@ type
     function BuildDescription(Desc: TDescription): TDOMElement;
     function BuildTitleInfo(TI: TTitleInfo;
       const AName: UnicodeString): TDOMElement;
-    function BuildAuthor(Author: TAuthor): TDOMElement;
+    function BuildAuthor(Author: TAuthor;
+      const ATag: UnicodeString = 'author'): TDOMElement;
     function BuildDocumentInfo(DI: TDocumentInfo): TDOMElement;
+    function BuildPublishInfo(PI: TPublishInfo): TDOMElement;
+    function BuildCustomInfo(CI: TCustomInfo): TDOMElement;
+    function BuildPartShareInstruction(Part: TPartShareInstruction): TDOMElement;
+    function BuildOutputDocument(Doc: TOutputDocument): TDOMElement;
+    function BuildOutput(Outp: TShareInstruction): TDOMElement;
     function BuildGenre(Genre: TGenre): TDOMElement;
     function BuildSequence(Seq: TSequence): TDOMElement;
+    function BuildTextField(const ATag: UnicodeString;
+      Field: TTextField): TDOMElement;
+    function BuildDateField(const ATag: UnicodeString;
+      D: TDateField): TDOMElement;
     function BuildCoverPage(Page: TCoverPage): TDOMElement;
-    function BuildAnnotation(A: TAnnotation): TDOMElement;
+    function BuildAnnotation(A: TAnnotation;
+      const ATag: UnicodeString = 'annotation'): TDOMElement;
 
     { --- Содержимое --------------------------------------------------- }
     function BuildBody(Body: TBody): TDOMElement;
@@ -110,9 +127,68 @@ implementation
 { ===================== Помощники ===================== }
 
 { Версия документа в виде "1.0" (аналог str(version) в Python). }
+function FloatText(V: Double): UnicodeString;
+var
+  S: string;
+  I: Integer;
+begin
+  S := FloatToStrF(V, ffGeneral, 15, 0);
+  Result := '';
+  for I := 1 to Length(S) do
+  begin
+    if S[I] = ',' then
+      Result := Result + '.'
+    else
+      Result := Result + WideChar(Ord(S[I]));
+  end;
+end;
+
 function VersionToText(V: Double): UnicodeString;
 begin
-  Result := UIntToStr(Trunc(V)) + '.' + UIntToStr(Round(Frac(V) * 10));
+  Result := FloatText(V);
+  if (Pos('.', Result) = 0) and (Pos('E', Result) = 0) and
+     (Pos('e', Result) = 0) then
+    Result := Result + '.0';
+end;
+
+function DocGenText(V: TDocGenerationInstruction): UnicodeString;
+begin
+  case V of
+    dgiRequire: Result := 'require';
+    dgiDeny: Result := 'deny';
+  else
+    Result := 'allow';
+  end;
+end;
+
+function ShareModeText(V: TShareMode): UnicodeString;
+begin
+  if V = smPaid then
+    Result := 'paid'
+  else
+    Result := 'free';
+end;
+
+function AlignText(V: TAlign): UnicodeString;
+begin
+  case V of
+    alLeft: Result := 'left';
+    alRight: Result := 'right';
+    alCenter: Result := 'center';
+  else
+    Result := '';
+  end;
+end;
+
+function VAlignText(V: TVAlign): UnicodeString;
+begin
+  case V of
+    vaTop: Result := 'top';
+    vaMiddle: Result := 'middle';
+    vaBottom: Result := 'bottom';
+  else
+    Result := '';
+  end;
 end;
 
 function TFb2Writer.NewElement(const AName: UnicodeString): TDOMElement;
@@ -157,6 +233,48 @@ begin
   AElement.SetAttributeNS(NS_XML, 'xml:lang', AValue);
 end;
 
+procedure TFb2Writer.AddXlinkType(AElement: TDOMElement;
+  const AValue: UnicodeString);
+begin
+  if AValue = '' then
+    Exit;
+  AElement.SetAttributeNS(NS_XLINK, 'xlink:type', AValue);
+end;
+
+{ Атрибуты pType (p, subtitle, v, text-author, p в title): id?, style?,
+  xml:lang?. }
+procedure TFb2Writer.FillParagraphAttrs(Elem: TDOMElement; P: TParagraph);
+begin
+  AddAttr(Elem, 'id', P.Id);
+  AddAttr(Elem, 'style', P.Style);
+  AddXmlLang(Elem, P.Lang);
+end;
+
+{ textFieldType: текст + необязательный xml:lang. }
+function TFb2Writer.BuildTextField(const ATag: UnicodeString;
+  Field: TTextField): TDOMElement;
+begin
+  Result := NewElement(ATag);
+  if Field <> nil then
+  begin
+    AddText(Result, Field.Value);
+    AddXmlLang(Result, Field.Lang);
+  end;
+end;
+
+{ dateType: текст + value? + xml:lang?. }
+function TFb2Writer.BuildDateField(const ATag: UnicodeString;
+  D: TDateField): TDOMElement;
+begin
+  Result := NewElement(ATag);
+  if D <> nil then
+  begin
+    AddText(Result, D.Value);
+    AddAttr(Result, 'value', D.DateValue);
+    AddXmlLang(Result, D.Lang);
+  end;
+end;
+
 { ===================== Метаданные ===================== }
 
 function TFb2Writer.BuildStylesheet(Sheet: TStylesheet): TDOMElement;
@@ -167,12 +285,22 @@ begin
 end;
 
 function TFb2Writer.BuildDescription(Desc: TDescription): TDOMElement;
+var
+  I: Integer;
 begin
   Result := NewElement('description');
   if Desc.TitleInfo <> nil then
     Result.AppendChild(BuildTitleInfo(Desc.TitleInfo, 'title-info'));
+  if Desc.SrcTitleInfo <> nil then
+    Result.AppendChild(BuildTitleInfo(Desc.SrcTitleInfo, 'src-title-info'));
   if Desc.DocumentInfo <> nil then
     Result.AppendChild(BuildDocumentInfo(Desc.DocumentInfo));
+  if Desc.PublishInfo <> nil then
+    Result.AppendChild(BuildPublishInfo(Desc.PublishInfo));
+  for I := 0 to Desc.CustomInfos.Count - 1 do
+    Result.AppendChild(BuildCustomInfo(TCustomInfo(Desc.CustomInfos[I])));
+  for I := 0 to Desc.Outputs.Count - 1 do
+    Result.AppendChild(BuildOutput(TShareInstruction(Desc.Outputs[I])));
 end;
 
 function TFb2Writer.BuildTitleInfo(TI: TTitleInfo;
@@ -189,19 +317,16 @@ begin
   for I := 0 to TI.Authors.Count - 1 do
     Result.AppendChild(BuildAuthor(TAuthor(TI.Authors[I])));
 
-  Elem := AddElement(Result, 'book-title');
-  if TI.BookTitle <> nil then
-    AddText(Elem, TI.BookTitle.Value);
+  Result.AppendChild(BuildTextField('book-title', TI.BookTitle));
 
   if TI.Annotation <> nil then
     Result.AppendChild(BuildAnnotation(TI.Annotation));
 
+  if TI.Keywords <> nil then
+    Result.AppendChild(BuildTextField('keywords', TI.Keywords));
+
   if TI.Date <> nil then
-  begin
-    Elem := AddElement(Result, 'date');
-    AddText(Elem, TI.Date.Value);
-    AddAttr(Elem, 'value', TI.Date.DateValue);
-  end;
+    Result.AppendChild(BuildDateField('date', TI.Date));
 
   if TI.Coverpage <> nil then
     Result.AppendChild(BuildCoverPage(TI.Coverpage));
@@ -209,37 +334,43 @@ begin
   Elem := AddElement(Result, 'lang');
   AddText(Elem, TI.Lang);
 
+  if TI.SrcLang <> '' then
+  begin
+    Elem := AddElement(Result, 'src-lang');
+    AddText(Elem, TI.SrcLang);
+  end;
+
+  for I := 0 to TI.Translators.Count - 1 do
+    Result.AppendChild(BuildAuthor(TAuthor(TI.Translators[I]), 'translator'));
+
   for I := 0 to TI.Sequences.Count - 1 do
     Result.AppendChild(BuildSequence(TSequence(TI.Sequences[I])));
 end;
 
-function TFb2Writer.BuildAuthor(Author: TAuthor): TDOMElement;
+function TFb2Writer.BuildAuthor(Author: TAuthor;
+  const ATag: UnicodeString): TDOMElement;
 var
-  Elem: TDOMElement;
+  I: Integer;
 begin
-  Result := NewElement('author');
+  Result := NewElement(ATag);
 
   if Author.FirstName <> '' then
-  begin
-    Elem := AddElement(Result, 'first-name');
-    AddText(Elem, Author.FirstName);
-  end;
+    AddText(AddElement(Result, 'first-name'), Author.FirstName);
   if Author.MiddleName <> '' then
-  begin
-    Elem := AddElement(Result, 'middle-name');
-    AddText(Elem, Author.MiddleName);
-  end;
+    AddText(AddElement(Result, 'middle-name'), Author.MiddleName);
   if Author.LastName <> '' then
-  begin
-    Elem := AddElement(Result, 'last-name');
-    AddText(Elem, Author.LastName);
-  end;
+    AddText(AddElement(Result, 'last-name'), Author.LastName);
   if Author.Nickname <> '' then
-  begin
-    Elem := AddElement(Result, 'nickname');
-    AddText(Elem, Author.Nickname);
-  end;
-  AddAttr(Result, 'id', Author.Id);
+    AddText(AddElement(Result, 'nickname'), Author.Nickname);
+
+  for I := 0 to Author.HomePages.Count - 1 do
+    AddText(AddElement(Result, 'home-page'), Author.HomePages[I]);
+  for I := 0 to Author.Emails.Count - 1 do
+    AddText(AddElement(Result, 'email'), Author.Emails[I]);
+
+  { XSD authorType: id — дочерний элемент (не атрибут). }
+  if Author.Id <> '' then
+    AddText(AddElement(Result, 'id'), Author.Id);
 end;
 
 function TFb2Writer.BuildDocumentInfo(DI: TDocumentInfo): TDOMElement;
@@ -253,29 +384,105 @@ begin
     Result.AppendChild(BuildAuthor(TAuthor(DI.Authors[I])));
 
   if DI.ProgramUsed <> nil then
-  begin
-    Elem := AddElement(Result, 'program-used');
-    AddText(Elem, DI.ProgramUsed.Value);
-  end;
+    Result.AppendChild(BuildTextField('program-used', DI.ProgramUsed));
 
   if DI.Date <> nil then
-  begin
-    Elem := AddElement(Result, 'date');
-    AddText(Elem, DI.Date.Value);
-    AddAttr(Elem, 'value', DI.Date.DateValue);
-  end;
+    Result.AppendChild(BuildDateField('date', DI.Date));
+
+  for I := 0 to DI.SrcUrls.Count - 1 do
+    AddText(AddElement(Result, 'src-url'), DI.SrcUrls[I]);
+
+  if DI.SrcOcr <> nil then
+    Result.AppendChild(BuildTextField('src-ocr', DI.SrcOcr));
 
   if DI.Id <> '' then
-  begin
-    Elem := AddElement(Result, 'id');
-    AddText(Elem, DI.Id);
-  end;
+    AddText(AddElement(Result, 'id'), DI.Id);
 
   Elem := AddElement(Result, 'version');
   if DI.HasVersion then
     AddText(Elem, VersionToText(DI.Version))
   else
     AddText(Elem, '1.0');
+
+  if DI.History <> nil then
+    Result.AppendChild(BuildAnnotation(DI.History, 'history'));
+
+  for I := 0 to DI.Publishers.Count - 1 do
+    Result.AppendChild(BuildAuthor(TAuthor(DI.Publishers[I]), 'publisher'));
+end;
+
+function TFb2Writer.BuildPublishInfo(PI: TPublishInfo): TDOMElement;
+var
+  I: Integer;
+begin
+  Result := NewElement('publish-info');
+  if PI.BookName <> nil then
+    Result.AppendChild(BuildTextField('book-name', PI.BookName));
+  if PI.Publisher <> nil then
+    Result.AppendChild(BuildTextField('publisher', PI.Publisher));
+  if PI.City <> nil then
+    Result.AppendChild(BuildTextField('city', PI.City));
+  if PI.Year <> '' then
+    AddText(AddElement(Result, 'year'), PI.Year);
+  if PI.Isbn <> nil then
+    Result.AppendChild(BuildTextField('isbn', PI.Isbn));
+  for I := 0 to PI.Sequences.Count - 1 do
+    Result.AppendChild(BuildSequence(TSequence(PI.Sequences[I])));
+end;
+
+function TFb2Writer.BuildCustomInfo(CI: TCustomInfo): TDOMElement;
+begin
+  Result := NewElement('custom-info');
+  AddAttr(Result, 'info-type', CI.InfoType);
+  AddXmlLang(Result, CI.Lang);
+  AddText(Result, CI.Value);
+end;
+
+
+
+function TFb2Writer.BuildPartShareInstruction(
+  Part: TPartShareInstruction): TDOMElement;
+begin
+  Result := NewElement('part');
+  AddXlink(Result, Part.Href);
+  AddXlinkType(Result, Part.XlinkType);
+  AddAttr(Result, 'include', DocGenText(Part.IncludeInstr));
+end;
+
+function TFb2Writer.BuildOutputDocument(Doc: TOutputDocument): TDOMElement;
+var
+  I: Integer;
+begin
+  Result := NewElement('output-document-class');
+  AddAttr(Result, 'name', Doc.Name);
+  if Doc.HasCreate then
+    AddAttr(Result, 'create', DocGenText(Doc.CreateInstr));
+  if Doc.HasPrice then
+    AddAttr(Result, 'price', FloatText(Doc.Price));
+  for I := 0 to Doc.Parts.Count - 1 do
+    Result.AppendChild(
+      BuildPartShareInstruction(TPartShareInstruction(Doc.Parts[I])));
+end;
+
+{ <output>: shareInstructionType. Дочерние элементы хранятся в двух списках
+  (Parts и OutputDocuments); при записи идут канонически — сначала part*,
+  затем output-document-class* (XSD допускает любой порядок в choice). }
+function TFb2Writer.BuildOutput(Outp: TShareInstruction): TDOMElement;
+var
+  I: Integer;
+begin
+  Result := NewElement('output');
+  AddAttr(Result, 'mode', ShareModeText(Outp.Mode));
+  AddAttr(Result, 'include-all', DocGenText(Outp.IncludeAll));
+  if Outp.HasPrice then
+    AddAttr(Result, 'price', FloatText(Outp.Price));
+  AddAttr(Result, 'currency', Outp.Currency);
+  for I := 0 to Outp.Parts.Count - 1 do
+    Result.AppendChild(
+      BuildPartShareInstruction(TPartShareInstruction(Outp.Parts[I])));
+  for I := 0 to Outp.OutputDocuments.Count - 1 do
+    Result.AppendChild(
+      BuildOutputDocument(TOutputDocument(Outp.OutputDocuments[I])));
 end;
 
 function TFb2Writer.BuildGenre(Genre: TGenre): TDOMElement;
@@ -311,17 +518,20 @@ begin
     Img := TInlineImage(Page.Images[I]);
     Elem := AddElement(Result, 'image');
     AddXlink(Elem, Img.Href);
+    AddXlinkType(Elem, Img.XlinkType);
     AddAttr(Elem, 'alt', Img.Alt);
   end;
 end;
 
-function TFb2Writer.BuildAnnotation(A: TAnnotation): TDOMElement;
+function TFb2Writer.BuildAnnotation(A: TAnnotation;
+  const ATag: UnicodeString): TDOMElement;
 var
   I: Integer;
   Block: TDOMElement;
 begin
-  Result := NewElement('annotation');
+  Result := NewElement(ATag);
   AddAttr(Result, 'id', A.Id);
+  AddXmlLang(Result, A.Lang);
   for I := 0 to A.Items.Count - 1 do
   begin
     Block := BuildBlock(A.Items[I]);
@@ -338,6 +548,7 @@ var
 begin
   Result := NewElement('body');
   AddAttr(Result, 'name', Body.Name);
+  AddXmlLang(Result, Body.Lang);
 
   { XSD bodyType: image?, title?, epigraph*, section+ — картинка идёт ПЕРВОЙ. }
   if Body.Image <> nil then
@@ -362,6 +573,7 @@ var
 begin
   Result := NewElement('section');
   AddAttr(Result, 'id', Section.Id);
+  AddXmlLang(Result, Section.Lang);
 
   if Section.Title <> nil then
     Result.AppendChild(BuildTitle(Section.Title));
@@ -430,16 +642,17 @@ end;
 function TFb2Writer.BuildParagraph(P: TParagraph): TDOMElement;
 begin
   Result := NewElement('p');
-  AddAttr(Result, 'id', P.Id);
-  { style="pre" помечает блок кода (см. STYLE_PRE в fb2_structures) — без
-    этого атрибута информация о блоке терялась при сериализации. }
-  AddAttr(Result, 'style', P.Style);
+  { id?, style? (style="pre" помечает блок кода — см. STYLE_PRE), xml:lang? }
+  FillParagraphAttrs(Result, P);
   AppendStyle(Result, P.Content);
 end;
 
 function TFb2Writer.BuildSubtitle(S: TSubtitle): TDOMElement;
 begin
   Result := NewElement('subtitle');
+  AddAttr(Result, 'id', S.Id);
+  AddAttr(Result, 'style', S.Style);
+  AddXmlLang(Result, S.Lang);
   AppendStyle(Result, S.Content);
 end;
 
@@ -450,12 +663,14 @@ var
   Item: TFb2Object;
 begin
   Result := NewElement('title');
+  AddXmlLang(Result, T.Lang);
   for I := 0 to T.Items.Count - 1 do
   begin
     Item := T.Items[I];
     if Item is TParagraph then
     begin
       Elem := AddElement(Result, 'p');
+      FillParagraphAttrs(Elem, TParagraph(Item));
       AppendStyle(Elem, TParagraph(Item).Content);
     end
     else if Item is TEmptyLine then
@@ -467,8 +682,10 @@ function TFb2Writer.BuildImage(I: TImage): TDOMElement;
 begin
   Result := NewElement('image');
   AddXlink(Result, I.Href);
+  AddXlinkType(Result, I.XlinkType);
   AddAttr(Result, 'alt', I.Alt);
   AddAttr(Result, 'title', I.Title);
+  AddAttr(Result, 'id', I.Id);
 end;
 
 function TFb2Writer.BuildCite(C: TCite): TDOMElement;
@@ -477,12 +694,16 @@ var
   Block: TDOMElement;
 begin
   Result := NewElement('cite');
+  AddAttr(Result, 'id', C.Id);
+  AddXmlLang(Result, C.Lang);
   for I := 0 to C.Items.Count - 1 do
   begin
     Block := BuildBlock(C.Items[I]);
     if Block <> nil then
       Result.AppendChild(Block);
   end;
+  for I := 0 to C.TextAuthor.Count - 1 do
+    Result.AppendChild(BuildTextAuthor(TParagraph(C.TextAuthor[I])));
 end;
 
 function TFb2Writer.BuildTable(T: TTable): TDOMElement;
@@ -500,6 +721,8 @@ begin
   begin
     Row := TTableRow(T.Rows[R]);
     Tr := AddElement(Result, 'tr');
+    if Row.Align <> alNone then
+      AddAttr(Tr, 'align', AlignText(Row.Align));
     for C := 0 to Row.Cells.Count - 1 do
     begin
       Cell := TTableCell(Row.Cells[C]);
@@ -511,6 +734,13 @@ begin
         AddAttr(Td, 'colspan', UIntToStr(Cell.Colspan));
       if Cell.Rowspan <> NO_VALUE then
         AddAttr(Td, 'rowspan', UIntToStr(Cell.Rowspan));
+      if Cell.Align <> alNone then
+        AddAttr(Td, 'align', AlignText(Cell.Align));
+      if Cell.VAlign <> vaNone then
+        AddAttr(Td, 'valign', VAlignText(Cell.VAlign));
+      AddAttr(Td, 'style', Cell.Style);
+      AddAttr(Td, 'id', Cell.Id);
+      AddXmlLang(Td, Cell.Lang);
       AppendStyle(Td, Cell.Children);
     end;
   end;
@@ -520,7 +750,6 @@ function TFb2Writer.BuildPoem(P: TPoem): TDOMElement;
 var
   I: Integer;
   Item: TFb2Object;
-  Elem: TDOMElement;
 begin
   Result := NewElement('poem');
   AddAttr(Result, 'id', P.Id);
@@ -545,11 +774,7 @@ begin
     Result.AppendChild(BuildTextAuthor(TParagraph(P.TextAuthor[I])));
 
   if P.Date <> nil then
-  begin
-    Elem := AddElement(Result, 'date');
-    AddText(Elem, P.Date.Value);
-    AddAttr(Elem, 'value', P.Date.DateValue);
-  end;
+    Result.AppendChild(BuildDateField('date', P.Date));
 end;
 
 function TFb2Writer.BuildStanza(S: TStanza): TDOMElement;
@@ -568,6 +793,7 @@ begin
   for I := 0 to S.Verses.Count - 1 do
   begin
     V := AddElement(Result, 'v');
+    FillParagraphAttrs(V, TParagraph(S.Verses[I]));
     AppendStyle(V, TParagraph(S.Verses[I]).Content);
   end;
 end;
@@ -592,6 +818,7 @@ end;
 function TFb2Writer.BuildTextAuthor(P: TParagraph): TDOMElement;
 begin
   Result := NewElement('text-author');
+  FillParagraphAttrs(Result, P);
   AppendStyle(Result, P.Content);
 end;
 
@@ -635,6 +862,7 @@ begin
   begin
     Result := NewElement('image');
     AddXlink(Result, Node.ImageHref);
+    AddXlinkType(Result, Node.XlinkType);
     AddAttr(Result, 'alt', Node.ImageAlt);
     Exit;
   end;
@@ -643,6 +871,9 @@ begin
   begin
     Result := NewElement('a');
     AddXlink(Result, Node.Href);
+    AddXlinkType(Result, Node.XlinkType);
+    AddAttr(Result, 'type', Node.LinkType);
+    AddXmlLang(Result, Node.Lang);
     AppendStyle(Result, Node.Children);
     Exit;
   end;
@@ -654,6 +885,7 @@ begin
     Result := NewElement(Node.Tag);
     if Node.Tag = 'style' then
       AddAttr(Result, 'name', Node.StyleName);
+    AddXmlLang(Result, Node.Lang);
     AppendStyle(Result, Node.Children);
   end;
 end;

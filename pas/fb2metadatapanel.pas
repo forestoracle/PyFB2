@@ -37,6 +37,7 @@ type
   private
     FParser: TFb2Parser;
     FBook: TFictionBook;
+    FOwnsBook: Boolean;            { False — книга чужая (BindBook) }
     FFileName: TFileName;
     FModified: Boolean;
     FUpdating: Boolean;
@@ -112,6 +113,10 @@ type
 
     { Прочитать FB2 и показать карточку. }
     procedure LoadFromFile(const AFileName: TFileName);
+    { Привязать карточку к внешней книге (владелец — вызывающий; панель
+      книгу не освобождает; правки применяются прямо в неё). }
+    procedure BindBook(ABook: TFictionBook;
+      const AFileName: UnicodeString = '');
     { Записать книгу в файл (по умолчанию — в исходный). }
     procedure SaveToFile(const AFileName: TFileName = '');
     { Перечитать исходный файл (отмена правок). }
@@ -235,6 +240,7 @@ begin
   inherited Create(AOwner);
   FParser := TFb2Parser.Create;
   FGenreCodes := TStringList.Create;
+  FOwnsBook := True;
   FShowButtons := True;
   BevelOuter := bvNone;
   BuildUi;
@@ -244,7 +250,10 @@ end;
 
 destructor TFb2MetadataPanel.Destroy;
 begin
-  FreeAndNil(FBook);
+  if FOwnsBook then
+    FreeAndNil(FBook)
+  else
+    FBook := nil;
   FreeAndNil(FGenreCodes);
   FreeAndNil(FParser);
   inherited Destroy;
@@ -539,7 +548,13 @@ begin
   Bodies := FParser.ParseBodies;
   Binaries := FParser.ParseBinaries;
 
-  FreeAndNil(FBook);
+  if FOwnsBook then
+    FreeAndNil(FBook)
+  else
+  begin
+    FBook := nil;
+    FOwnsBook := True;
+  end;
   FBook := TFictionBook.Create;
   try
     FBook.Description := Desc;
@@ -556,6 +571,23 @@ begin
   SetModified(False);
   Refresh;
   ShowStatus('Загружено: ' + UTF8ToString(AFileName), False);
+end;
+
+procedure TFb2MetadataPanel.BindBook(ABook: TFictionBook;
+  const AFileName: UnicodeString);
+begin
+  if ABook = FBook then
+    Exit;
+  if FOwnsBook then
+    FreeAndNil(FBook)
+  else
+    FBook := nil;
+  FBook := ABook;
+  FOwnsBook := False;
+  FFileName := AFileName;
+  SetModified(False);
+  Refresh;
+  ShowStatus('', False);
 end;
 
 procedure TFb2MetadataPanel.Revert;

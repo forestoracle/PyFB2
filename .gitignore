@@ -33,6 +33,7 @@ pas/*.o
 pas/*.a
 pas/lib/
 pas/demo/lib/
+pas/tests/lib/
 # pdfium.dll (7,5 МБ) кладётся рядом с демо-.exe вручную — см. pas/demo/README.md
 pas/demo/pdfium.dll
 # Резервные копии .lpk/.lpi, которые делает tools/replace_str.py

@@ -129,6 +129,7 @@ type
   public
     Value: UnicodeString;
     InfoType: UnicodeString;
+    Lang: UnicodeString;           { xml:lang (textFieldType) }
   end;
 
   { stylesheet — xs:string + обязательный атрибут type. }
@@ -152,6 +153,8 @@ type
     LinkType: UnicodeString;       { для <a type="..."> }
     ImageHref: UnicodeString;      { для inline <image> }
     ImageAlt: UnicodeString;
+    Lang: UnicodeString;           { xml:lang (styleType; у <image> его нет) }
+    XlinkType: UnicodeString;      { xlink:type у <a> и inline <image> }
     constructor Create(const ATag: UnicodeString = '';
       const AText: UnicodeString = '');
     destructor Destroy; override;
@@ -436,6 +439,7 @@ type
   public
     Name: UnicodeString;
     CreateInstr: TDocGenerationInstruction;
+    HasCreate: Boolean;            { атрибут create был задан }
     Price: Double;
     HasPrice: Boolean;
     Parts: TFb2ObjectList;
@@ -946,6 +950,8 @@ end;
 constructor TOutputDocument.Create;
 begin
   inherited Create;
+  CreateInstr := dgiAllow;
+  HasCreate := False;
   Parts := TFb2ObjectList.Create;
 end;
 

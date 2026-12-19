@@ -1,0 +1,199 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink">
+  <stylesheet type="text/css">p { margin: 0; }</stylesheet>
+  <description>
+    <title-info>
+      <genre match="80">prose_classic</genre>
+      <author>
+        <first-name>Иван</first-name>
+        <middle-name>Иванович</middle-name>
+        <last-name>Петров</last-name>
+        <nickname>ivan</nickname>
+        <home-page>https://example.org/ivan</home-page>
+        <home-page>https://example.org/ivan2</home-page>
+        <email>ivan@example.org</email>
+        <email>ivan2@example.org</email>
+        <id>author-1</id>
+      </author>
+      <author>
+        <nickname>ВторойАвтор</nickname>
+        <id>author-2</id>
+      </author>
+      <book-title xml:lang="ru">Полигон FB2: все элементы</book-title>
+      <annotation id="ann-main" xml:lang="ru">
+        <p id="ann-p1" style="italic" xml:lang="ru">Аннотация с <emphasis>курсивом</emphasis> и <strong>жирным</strong>.</p>
+        <empty-line/>
+        <subtitle id="ann-sub" style="sub" xml:lang="ru">Подзаголовок аннотации</subtitle>
+        <cite id="ann-cite" xml:lang="ru">
+          <p>Цитата в аннотации.</p>
+          <text-author id="ann-ca" style="author" xml:lang="ru">Автор цитаты</text-author>
+        </cite>
+        <poem id="ann-poem" xml:lang="ru">
+          <title><p>Стих в аннотации</p></title>
+          <subtitle>Строфа</subtitle>
+          <stanza xml:lang="ru">
+            <v id="v-ann1" style="verse" xml:lang="ru">Строка <emphasis>первая</emphasis></v>
+            <v>Строка вторая</v>
+          </stanza>
+        </poem>
+        <table style="tbl" id="ann-tbl">
+          <tr align="center">
+            <th colspan="2" align="center" valign="middle" style="th" id="ann-th1" xml:lang="ru">Заголовок</th>
+          </tr>
+          <tr>
+            <td align="left" valign="top">Ячейка</td>
+          </tr>
+        </table>
+      </annotation>
+      <keywords xml:lang="ru">fb2, тест, редактор</keywords>
+      <date value="2024-05-01" xml:lang="ru">1 мая 2024</date>
+      <coverpage>
+        <image l:type="simple" l:href="#cover.jpg" alt="Обложка"/>
+      </coverpage>
+      <lang>ru</lang>
+      <src-lang>is</src-lang>
+      <translator>
+        <first-name>Пётр</first-name>
+        <last-name>Переводчиков</last-name>
+        <id>translator-1</id>
+      </translator>
+      <sequence name="Библиотека тестов" number="3" xml:lang="ru">
+        <sequence name="Подсерия" number="1"/>
+      </sequence>
+    </title-info>
+    <src-title-info>
+      <genre>prose_classic</genre>
+      <author><nickname>Оригинал</nickname></author>
+      <book-title>Original Title</book-title>
+      <lang>is</lang>
+    </src-title-info>
+    <document-info>
+      <author>
+        <first-name>Редактор</first-name>
+        <last-name>Тестов</last-name>
+        <id>doc-author-1</id>
+      </author>
+      <program-used xml:lang="ru">pyFB2 test</program-used>
+      <date value="2024-05-02" xml:lang="ru">2 мая 2024</date>
+      <src-url>https://example.org/src1</src-url>
+      <src-url>https://example.org/src2</src-url>
+      <src-ocr xml:lang="ru">ОСР-автор</src-ocr>
+      <id>doc-id-1</id>
+      <version>1.5</version>
+      <history xml:lang="ru">
+        <p>История: создано для теста.</p>
+      </history>
+      <publisher>
+        <nickname>Издатель</nickname>
+        <id>publisher-1</id>
+      </publisher>
+    </document-info>
+    <publish-info>
+      <book-name xml:lang="ru">Публикация</book-name>
+      <publisher xml:lang="ru">Издательство</publisher>
+      <city xml:lang="ru">Город</city>
+      <year>2024</year>
+      <isbn xml:lang="ru">978-0-00000-000-0</isbn>
+      <sequence name="Публикационная серия" number="7"/>
+    </publish-info>
+    <custom-info info-type="test-meta" xml:lang="ru">Значение custom-info</custom-info>
+    <custom-info info-type="test-meta-2">Второе значение</custom-info>
+    <output mode="paid" include-all="require" price="10.5" currency="USD">
+      <part l:type="simple" l:href="#s1" include="require"/>
+      <part l:type="simple" l:href="#s2" include="deny"/>
+      <output-document-class name="pdf" create="require" price="2.25">
+        <part l:type="simple" l:href="#s1" include="allow"/>
+      </output-document-class>
+      <output-document-class name="epub">
+        <part l:type="simple" l:href="#s2" include="require"/>
+      </output-document-class>
+    </output>
+  </description>
+  <body name="main" xml:lang="ru">
+    <image l:type="simple" l:href="#cover.jpg" alt="Титульная картинка" title="Заглавная" id="body-img"/>
+    <title xml:lang="ru">
+      <p id="bt-p1" style="title" xml:lang="ru">Полигон FB2</p>
+      <empty-line/>
+    </title>
+    <epigraph id="body-epi">
+      <p>Эпиграф книги.</p>
+      <text-author id="body-epi-ta" style="epi" xml:lang="ru">Автор эпиграфа</text-author>
+    </epigraph>
+    <section id="s1" xml:lang="ru">
+      <title xml:lang="ru">
+        <p id="s1-t" style="h1" xml:lang="ru">Глава первая</p>
+      </title>
+      <epigraph id="s1-epi">
+        <p>Эпиграф главы.</p>
+        <text-author>Автор</text-author>
+      </epigraph>
+      <image l:type="simple" l:href="#cover.jpg" alt="Иллюстрация" title="Илл." id="s1-img"/>
+      <annotation id="s1-ann" xml:lang="ru">
+        <p>Аннотация секции.</p>
+      </annotation>
+      <p id="p1" style="normal" xml:lang="ru">Текст с <strong>жирным</strong>, <emphasis>курсивом</emphasis>, <style name="custom">стилем</style>, <strikethrough>зачёркнутым</strikethrough>, H<sub>2</sub>O, E=mc<sup>2</sup>, <code>кодом</code>, <a l:type="simple" l:href="#s2" type="note">ссылкой</a> и <image l:type="simple" l:href="#cover.jpg" alt="инлайн"/>.</p>
+      <p>Пробелы: <emphasis>первый</emphasis> <emphasis>второй</emphasis>.</p>
+      <subtitle id="sub1" style="sub" xml:lang="ru">Подзаголовок</subtitle>
+      <empty-line/>
+      <cite id="cite1" xml:lang="ru">
+        <p>Цитата.</p>
+        <poem id="poem-cite" xml:lang="ru">
+          <stanza xml:lang="ru">
+            <v>Стих в цитате</v>
+          </stanza>
+        </poem>
+        <subtitle>Подзаголовок цитаты</subtitle>
+        <table style="citetbl">
+          <tr>
+            <td>Ячейка цитаты</td>
+          </tr>
+        </table>
+        <empty-line/>
+        <text-author id="cite-ta" style="ta" xml:lang="ru">Автор цитаты</text-author>
+      </cite>
+      <poem id="poem1" xml:lang="ru">
+        <title xml:lang="ru"><p>Стихотворение</p></title>
+        <epigraph id="poem-epi"><p>Эпиграф стиха.</p></epigraph>
+        <subtitle id="poem-sub" style="sub" xml:lang="ru">Часть первая</subtitle>
+        <stanza xml:lang="ru">
+          <title><p>Строфа первая</p></title>
+          <subtitle>Подзаголовок строфы</subtitle>
+          <v id="v1" style="verse" xml:lang="ru">Строка <strong>один</strong></v>
+          <v>Строка два</v>
+        </stanza>
+        <stanza>
+          <v>Строфа вторая</v>
+        </stanza>
+        <text-author id="poem-ta" style="ta" xml:lang="ru">Поэт</text-author>
+        <date value="2020-01-02" xml:lang="ru">2 января 2020</date>
+      </poem>
+      <table style="tbl1" id="tbl1">
+        <tr align="center">
+          <th colspan="2" align="center" valign="middle" style="hh" id="th1" xml:lang="ru">Шапка <emphasis>таблицы</emphasis></th>
+        </tr>
+        <tr align="right">
+          <td colspan="1" rowspan="2" align="left" valign="bottom" style="cc" id="td1" xml:lang="ru">Ячейка 1</td>
+          <td align="center" valign="top">Ячейка 2</td>
+        </tr>
+        <tr>
+          <td>Ячейка 3</td>
+        </tr>
+      </table>
+    </section>
+    <section id="s2">
+      <title><p>Глава вторая</p></title>
+      <section id="s2-1">
+        <title><p>Подраздел</p></title>
+        <p>Текст подраздела.</p>
+      </section>
+    </section>
+  </body>
+  <body name="notes">
+    <title><p>Примечания</p></title>
+    <section id="n1">
+      <title><p>1</p></title>
+      <p>Текст примечания.</p>
+    </section>
+  </body>
+  <binary content-type="image/jpeg" id="cover.jpg">/9j/4AAQSkZJRgABAQAAAQABAAD/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2Q==</binary>
+</FictionBook>

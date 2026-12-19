@@ -17,7 +17,12 @@ FreePascal, — внешних зависимостей нет.
 |-----------------------|------------------------|--------|----------------------------------------------|
 | `fb2_structures.pas`  | `fb2_structures.py`    | готов  | структуры данных (классы/перечисления)       |
 | `fb2_parser.pas`      | `fb2_parser.py`        | готов  | разбор FB2 в структуры, идентификаторы глав  |
-| `fb2_writer.pas`      | `fb2_writer.py`        | готов  | **сборка FB2 из структур (round-trip)**      |
+| `fb2_writer.pas`      | `fb2_writer.py`        | готов  | **сборка FB2 из структур (round-trip, lossless)** |
+| `fb2_clone.pas`       | — (инфраструктура)     | готов  | глубокая копия структур (undo/redo, split/merge) |
+| `fb2_inline.pas`      | — (редактор)           | готов  | inline-содержимое: плоский текст и правка по диапазонам |
+| `fb2_edit.pas`        | — (редактор)           | готов  | `TFb2Document`: команды, undo/redo, валидация, автообёртка секций, `ToXml`/`ApplyXml` |
+| `fb2blocklist.pas`    | — (редактор, GUI)      | готов (M2) | блоки секции: рендер inline-разметки, in-place `TMemo`, стили по выделению |
+| `fb2bookeditor.pas`   | — (редактор, GUI)      | готов (M2) | `TFb2BookEditor`: структура, блоки, исходник XML (SynEdit), предпросмотр, описание |
 | `fb2_markdown.pas`    | `fb2_to_markdown.py`   | готов  | экспорт в Markdown + выгрузка изображений    |
 | `fb2_images.pas`      | `fb2_images.py`        | готов  | тип/размеры изображений (для конвертеров)    |
 | `fb2_to_txt.pas`      | `fb2_to_txt.py`        | готов  | экспорт в обычный текст (TXT)                |
@@ -199,6 +204,9 @@ fb2html_cli test_book.fb2 book.html images
   раскладку.
 - `fb2metadatapanel.pas` (`TFb2MetadataPanel`) — карточка книги: просмотр и
   правка `<description>` с записью обратно в FB2 через `fb2_writer`.
+  `BindBook(ABook, AFileName)` привязывает панель к внешней книге без
+  владения (правки идут прямо в общую книгу; панель её не освобождает) —
+  так «Описание…» в редакторе работает с книгой `TFb2Document`.
 - `fb2headingeditor.pas` (`TFb2HeadingEditor`) — редактор уровня вложенности
   заголовков на `TTreeView`: тела книги и секции показаны деревом, кнопки
   «←» / «→» (и `Ctrl+←` / `Ctrl+→`) выносят секцию на уровень выше или вкладывают
@@ -209,6 +217,28 @@ fb2html_cli test_book.fb2 book.html images
   кнопка «Пример» создаёт учебную книгу с перепутанной вложенностью глав, а
   флажок `ShowButtons` и статус-бар показывают свойства компонента (подробности
   — [`demo/README.md`](demo/README.md)).
+- `fb2blocklist.pas` (`TFb2BlockList`, `TFb2BlockView`, `TFb2BlockItem`) —
+  список блоков выбранной секции для WYSIWYG-редактора (этап M2): отрисовка
+  inline-разметки на `TCanvas` (`strong`/`emphasis`/`strikethrough`/`sub`/
+  `sup`/`code`/ссылки, inline-картинка как `□`, перенос по словам); двойной
+  клик/`Enter` открывает поверх блока `TMemo` с плоским текстом, правка сразу
+  идёт в `TFb2Document` (серия вводов одного блока объединяется в один шаг
+  Undo); `ApplyStyleToSelection`/`RemoveStyleFromSelection` применяют/снимают
+  стиль по выделению. Правятся заголовок из одного абзаца, абзацы и
+  подзаголовки; `cite`/`epigraph`/`poem`/`table`/`image`/`empty-line` пока
+  показываются сводками (их редакторы — этап M3).
+- `fb2bookeditor.pas` (`TFb2BookEditor`) — GUI-каркас редактора FB2 (M2):
+  слева дерево тел/секций (`TTreeView`), по центру вкладки «Блоки»
+  (`TFb2BlockList` + кнопки `Ж/К/З/Код/Верх/Низ/Ссылка…`) и «Исходник XML»
+  (`TSynEdit` + `TSynXMLSyn`, уход с вкладки применяет XML через
+  `TFb2Document.ApplyXml`, ошибка не пускает уйти и сохраняет текст), справа
+  предпросмотр всей книги (`TFb2Viewer`, debounce 400 мс). Команды
+  `LoadBook`, `SaveBook`, `RevertBook`, `Undo`, `Redo`, `Validate`,
+  `RefreshPreview`, `ConfirmDiscard`; «Описание…» — модальное окно с
+  `TFb2MetadataPanel.BindBook` в транзакции `BeginEdit`/`Commit`/`Rollback`.
+  Требует `SynEdit` (штатный пакет Lazarus) и `FrameViewer09`; в
+  `pyfb2viewer.lpk` не входит — подключается из исходников (демо
+  **`pas/demo/fb2bookeditor_app.lpi`**, см. [`demo/README.md`](demo/README.md)).
 - `fb2renamelist.pas` (`TFb2RenameList`) — предпросмотр переименования «было →
   станет» по шаблону (`fb2_renamer`/`fb2_group_renamer`) с выполнением по кнопке.
 - `fb2filetreeview.pas` (`TFb2FileTreeView`) — дерево файловой системы
@@ -595,7 +625,32 @@ end;
     пробельно-переводной фрагмент текстового узла (например, `"\n\t "` →
     `" "`), тогда как `xml.etree` сохраняет его целиком. Это поведение
     `fb2_parser.pas`; на структуру HTML оно не влияет.
+- Консольные тесты `pas/tests/test_edit` — 86 проверок (M1 + M2): inline-правка
+  с сохранением разметки, undo/redo, слияние правок, rollback,
+  сохранение/перечитывание, revert, стили по диапазону, ссылка/вставка в
+  emphasis, секции, `ValidateBook`, `ToXml`/`ApplyXml` (включая ошибку
+  разбора без изменения книги/истории).
+- Временный GUI-самотест `TFb2BookEditor` (M2, 57 проверок; в репозиторий не
+  входит): загрузка фикстуры, геометрия областей, правка текста со слиянием
+  Undo, стиль по выделению, Undo/Redo, исходник XML (применение, ошибка,
+  возврат без транзакции), предпросмотр, `TFb2MetadataPanel.BindBook`, smoke
+  на `roundtrip_all.fb2` и «Атомной базе.fb2» (дерево и предпросмотр
+  загружаются). Сборка демо: `lazbuild pas/demo/fb2bookeditor_app.lpi`.
 - Известное ограничение (одинаковое для Python- и Pascal-версии): writer
   сериализует основное подмножество полей — `publish-info`, `custom-info`,
   `keywords`, `translators`, `src-*`, `history`, `output` не сохраняются.
   Это подлежит синхронному расширению обеих версий.
+- **Исправлено в Pascal-версии (lossless round-trip, M0 редактора):**
+  `fb2_writer.pas` и `fb2_parser.pas` теперь сохраняют/разбирают всё
+  смоделированное подмножество FB2: `src-title-info`, `publish-info`,
+  `custom-info`, `output` (`part`, `output-document-class`), `keywords`,
+  `src-lang`, `translators`, `history`, `publishers`, `src-url`, `src-ocr`,
+  `home-page`/`email` автора, `id` автора (дочерний элемент, а не атрибут),
+  `xml:lang`/`id`/`style`/`xlink:type`/`type` у блоков и inline-разметки,
+  атрибуты таблиц (`tr@align`, `td/th@align|valign|style|id|xml:lang`),
+  `text-author`/`v`/`p` в заголовках, даты с `xml:lang`; парсер читает XML с
+  `PreserveWhitespace = True` (иначе fcl-xml терял значимые пробелы между
+  inline-элементами). Проверено консольными тестами `pas/tests/test_roundtrip`
+  (полигон `pas/tests/data/roundtrip_all.fb2` + «Атомная база.fb2»: каноническое
+  сравнение XML и идемпотентность; вывод валиден по XSD). Python-версия
+  (`fb2_writer.py`) этим расширением пока не догнала Pascal.

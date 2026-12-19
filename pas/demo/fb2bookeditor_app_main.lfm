@@ -1,0 +1,16 @@
+object frmFb2BookEditorApp: TfrmFb2BookEditorApp
+  Left = 360
+  Height = 680
+  Top = 140
+  Width = 1160
+  Caption = 'pyFB2 — редактор книги'
+  ClientHeight = 680
+  ClientWidth = 1160
+  Constraints.MinHeight = 460
+  Constraints.MinWidth = 800
+  Position = poScreenCenter
+  OnCloseQuery = FormCloseQuery
+  OnCreate = FormCreate
+  OnKeyDown = FormKeyDownHandler
+  OnShow = FormShow
+end

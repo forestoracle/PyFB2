@@ -6,6 +6,59 @@
 ## [Unreleased]
 
 ### Добавлено
+- **Lossless round-trip FB2 в Pascal-версии (M0 редактора).** `fb2_parser.pas`
+  и `fb2_writer.pas` расширены до полного смоделированного подмножества FB2:
+  разбор/запись `output` (`part`/`output-document-class`), `src-title-info`,
+  `publish-info`, `custom-info`, `keywords`, `src-lang`, `translators`,
+  `history`, `publishers`, `src-url`, `src-ocr`, `home-page`/`email` автора,
+  `id` автора (дочерний элемент, а не атрибут), `xml:lang`/`id`/`style`/
+  `xlink:type`/`type` у блоков и inline-разметки, атрибуты таблиц
+  (`tr/td/th`), `text-author`/`v`/`p` в заголовках, даты с `xml:lang`,
+  корректные теги `translator`/`publisher`, `text-author` в `cite`, точное
+  форматирование `version`/`price`. Парсер читает XML с
+  `PreserveWhitespace = True` — fcl-xml по умолчанию отбрасывал пробельные
+  узлы и терял значимые пробелы между inline-элементами. Клонирование
+  структур вынесено в `pas/fb2_clone.pas`. Тесты: `pas/tests/test_roundtrip`
+  + полигон `pas/tests/data/roundtrip_all.fb2` (каноническое сравнение XML,
+  идемпотентность; проверено на полигоне и «Атомной базе», вывод валиден по
+  XSD). Документация — `pas/README_PASCAL.md`, `doc/fb2_editor.md`.
+- **Ядро редактора FB2 (M1): `fb2_inline.pas` и `fb2_edit.pas`.** `fb2_inline`
+  — плоский текст inline-содержимого (inline-картинка = `#$FFFC`) и правка
+  по диапазонам с сохранением разметки: вставка/удаление/замена, `InlineSetText`
+  (общий префикс/суффикс не трогаются; замена в одном текстовом узле
+  сохраняет стиль), `InlineApplyStyle`/`InlineRemoveStyle` (разрезание
+  стилевых узлов по границам диапазона). `fb2_edit` — `TFb2Document`:
+  загрузка/сохранение/перечитывание, транзакции `BeginEdit`/`Commit`/
+  `Rollback`, `Undo`/`Redo` (снимки книги, серийные номера состояний,
+  `Modified`, слияние быстрых правок по `AMergeKey`), правка текста/стилей,
+  `SetSectionTitle`, автообёртка контента смешанной секции в анонимную первую
+  подсекцию (`FixMixedSection`/`WrapSectionContent`) и `ValidateBook`
+  (обязательные поля description, уникальность id, ссылки на изображения и
+  сноски, смешанные секции — предупреждение). Тесты: `pas/tests/test_edit`
+  (86 проверок). План/статус — `doc/fb2_editor.md`.
+- **GUI-каркас редактора FB2 (M2): `fb2blocklist.pas`, `fb2bookeditor.pas`,
+  демо `fb2bookeditor_app`.** `TFb2BlockList`/`TFb2BlockView`/`TFb2BlockItem`
+  — блоки выбранной секции: отрисовка inline-разметки на `TCanvas`
+  (`strong`/`emphasis`/`strikethrough`/`sub`/`sup`/`code`/ссылки, картинка
+  как `□`), двойной клик/`Enter` — in-place `TMemo` с плоским текстом (правка
+  сразу в модель, серия вводов одного блока — один шаг Undo), стили по
+  выделению через `ApplyStyleToSelection`/`RemoveStyleFromSelection`; абзацы,
+  подзаголовки и заголовок из одного абзаца; `cite`/`epigraph`/`poem`/
+  `table`/`image`/`empty-line` — сводками (M3). `TFb2BookEditor`: дерево
+  тел/секций, вкладки «Блоки» и «Исходник XML» (`SynEdit` + `TSynXMLSyn`,
+  уход с вкладки применяет XML через `ApplyXml`, ошибка не пускает уйти и
+  сохраняет текст, неизменённый XML не создаёт транзакцию), предпросмотр
+  всей книги (`TFb2Viewer` из `ToXml`, debounce 400 мс), команды
+  `LoadBook`/`SaveBook`/`RevertBook`/`Undo`/`Redo`/`Validate`/`RefreshPreview`/
+  `ConfirmDiscard`, модальное «Описание…» с `TFb2MetadataPanel.BindBook` в
+  транзакции `BeginEdit`/`Commit`/`Rollback`. `fb2_edit`: `ToXml` и
+  `ApplyXml` (разбор XML в памяти; при ошибке книга/история не меняются).
+  `fb2metadatapanel`: `BindBook` — работа с внешней книгой без владения.
+  Демо `pas/demo/fb2bookeditor_app`: «Пример», `F5` — перечитать,
+  подтверждение закрытия, заголовок с `*`. Тесты: `test_edit` — 86 проверок
+  (+13 на `ToXml`/`ApplyXml`); временный GUI-самотест — 57 проверок (включая
+  smoke на `roundtrip_all.fb2` и «Атомной базе.fb2»). Документация —
+  `doc/fb2_editor.md`, `pas/README_PASCAL.md`, `pas/demo/README.md`.
 - **Редактор вложенности заголовков FB2 `TFb2HeadingEditor`**
   (`pas/fb2headingeditor.pas`, пакет `pyfb2viewer.lpk`, вкладка «FB2»):
   визуальный компонент на основе `TTreeView` для исправления перепутанной
